@@ -1,0 +1,2879 @@
+"""DuckDock - Windows için üst orta dock + görev çubuğu. Hafif: sadece QtWidgets, boşta CPU ~%0."""
+import sys, os, json, math, tempfile, time, subprocess, re, threading, urllib.request
+from pathlib import Path
+
+from PySide6.QtCore import (Qt, QTimer, QRectF, QPointF, QPropertyAnimation, QEasingCurve,
+                            QFileInfo, QLockFile, QSize, QPoint, QStandardPaths, Property,
+                            QDateTime, QLocale)
+from PySide6.QtGui import (QPainter, QColor, QPixmap, QIcon, QPen, QFont, QFontMetrics,
+                           QPolygonF, QPainterPath, QFontDatabase)
+from PySide6.QtWidgets import (QApplication, QWidget, QMenu, QFileDialog, QDialog,
+                               QVBoxLayout, QHBoxLayout, QListWidget, QPushButton,
+                               QSlider, QLabel, QColorDialog, QComboBox, QAbstractButton,
+                               QStackedWidget, QScrollArea, QFrame, QLineEdit,
+                               QFileIconProvider, QMessageBox, QSystemTrayIcon, QListWidgetItem,
+                               QGraphicsDropShadowEffect)
+
+APP = "DuckDock"
+APP_VERSION = "1.0.0"
+LEGACY_APP = "TopDock"
+CFG_DIR = Path(os.environ.get("APPDATA", str(Path.home()))) / APP
+CFG_FILE = CFG_DIR / "settings.json"
+
+TOP = 4            # ekran üstünden boşluk (px)
+LABEL_ZONE = 30    # barın altında ad etiketi için ayrılan alan
+TAB_H = 6          # otomatik gizlemede ekran kenarında kalan "peek" sekmesi
+
+# Kabuk (shell) öğeleri: ayrıştırma adları (parsing name)
+RECYCLE = "::{645FF040-5081-101B-9F08-00AA002F954E}"
+THISPC = "::{20D04FE0-3AEA-1069-A2D8-00AA002B3C57}"
+NETWORK = "::{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}"
+CONTROL = "::{21EC2020-3AEA-1069-A2DD-08002B30309D}"
+WINSETTINGS = "ms-settings:"
+# Her kabuk öğesini açmanın en güvenilir yolu (Explorer'ın tanıdığı kısa adlar)
+LAUNCH = {
+    THISPC: "shell:MyComputerFolder",
+    RECYCLE: "shell:RecycleBinFolder",
+    NETWORK: "shell:NetworkPlacesFolder",
+    CONTROL: "shell:ControlPanelFolder",
+    WINSETTINGS: "ms-settings:",
+}
+SHELL_ICONS = {
+    RECYCLE: QFileIconProvider.IconType.Trashcan,
+    THISPC: QFileIconProvider.IconType.Computer,
+    NETWORK: QFileIconProvider.IconType.Network,
+}
+
+DEFAULTS = {
+    "icon_size": 48,
+    "max_scale": 1.6,
+    "opacity": 75,          # yüzde
+    "color": "#1e1e1e",     # sadece theme == "custom" iken kullanılır
+    "radius": 18,
+    "theme": "auto",        # auto | light | dark | custom
+    "autohide": False,
+    "autostart": False,
+    "gear_mode": "always",  # always | hover | never
+    "show_labels": True,
+    "show_quick": True,     # Başlat / Ara / Görev Görünümü / Bildirimler
+    "show_windows": True,   # sabitlenmemiş açık pencereler
+    "reserve_space": False, # üstte ekran alanı ayır (appbar)
+    "show_media": True,     # çalan medya
+    "show_cpu": True,
+    "show_ram": True,
+    "show_temp": True,      # LibreHardwareMonitor gerekir; veri yoksa görünmez
+    "show_fan": True,
+    "show_volume": True,
+    "show_battery": True,   # pil yoksa görünmez
+    "show_clock": True,
+    "sensor_url": "http://localhost:8085/data.json",
+    "items": [],            # [{"path": ..., "name": ...}]
+}
+
+
+# ======================================================================
+#  Yapılandırma
+# ======================================================================
+def load_cfg():
+    cfg = dict(DEFAULTS)
+    try:
+        cfg.update(json.loads(CFG_FILE.read_text(encoding="utf-8")))
+    except Exception:
+        pass
+    if "show_settings" in cfg:                      # eski sürümden geçiş
+        if cfg.pop("show_settings") is False:
+            cfg["gear_mode"] = "never"
+    return cfg
+
+
+def save_cfg(cfg):
+    try:
+        CFG_DIR.mkdir(parents=True, exist_ok=True)
+        CFG_FILE.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def set_autostart(enable):
+    try:
+        import winreg
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                             r"Software\Microsoft\Windows\CurrentVersion\Run",
+                             0, winreg.KEY_SET_VALUE)
+        if enable:
+            if getattr(sys, "frozen", False):
+                cmd = f'"{sys.executable}"'
+            else:
+                pyw = Path(sys.executable).with_name("pythonw.exe")
+                exe = pyw if pyw.exists() else Path(sys.executable)
+                cmd = f'"{exe}" "{Path(__file__).resolve()}"'
+            winreg.SetValueEx(key, APP, 0, winreg.REG_SZ, cmd)
+        else:
+            try:
+                winreg.DeleteValue(key, APP)
+            except FileNotFoundError:
+                pass
+        winreg.CloseKey(key)
+    except Exception:
+        pass
+
+
+def migrate_legacy():
+    """TopDock ayarlarını yeni klasöre kopyalar, eski autostart girdisini siler; eski autostart açıktıysa True döner."""
+    old_cfg = Path(os.environ.get("APPDATA", str(Path.home()))) / LEGACY_APP / "settings.json"
+    if old_cfg.exists() and not CFG_FILE.exists():
+        try:
+            CFG_DIR.mkdir(parents=True, exist_ok=True)
+            CFG_FILE.write_bytes(old_cfg.read_bytes())
+        except Exception:
+            pass
+    had = False
+    try:
+        import winreg
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                             r"Software\Microsoft\Windows\CurrentVersion\Run",
+                             0, winreg.KEY_SET_VALUE)
+        try:
+            winreg.DeleteValue(key, LEGACY_APP)
+            had = True
+        except FileNotFoundError:
+            pass
+        winreg.CloseKey(key)
+    except Exception:
+        pass
+    return had
+
+
+def system_is_dark():
+    """Windows uygulama teması koyu mu? (kayıt defteri; çok ucuz)"""
+    try:
+        import winreg
+        k = winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                           r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+        v, _ = winreg.QueryValueEx(k, "AppsUseLightTheme")
+        winreg.CloseKey(k)
+        return v == 0
+    except Exception:
+        return True
+
+# ======================================================================
+#  Öğe yardımcıları
+# ======================================================================
+def is_shell(path):
+    return path.startswith("::{") or path.startswith("ms-settings:")
+
+
+def specials():
+    """Dock'a eklenebilecek hazır öğeler: (ad, yol)."""
+    sl = QStandardPaths.StandardLocation
+    out = [("Bu Bilgisayar", THISPC), ("Geri Dönüşüm Kutusu", RECYCLE), ("Ağ", NETWORK),
+           ("Windows Ayarları", WINSETTINGS), ("Denetim Masası", CONTROL)]
+    for name, loc in (("Masaüstü", sl.DesktopLocation), ("İndirilenler", sl.DownloadLocation),
+                      ("Belgeler", sl.DocumentsLocation), ("Resimler", sl.PicturesLocation)):
+        p = QStandardPaths.writableLocation(loc)
+        if p:
+            out.append((name, os.path.normpath(p)))
+    return out
+
+
+def make_item(path, name=None):
+    if not is_shell(path):
+        path = os.path.normpath(path)
+    if not name:
+        for n, p in specials():
+            if p.lower() == path.lower():
+                name = n
+                break
+    if not name:
+        name = (Path(path).name or path) if os.path.isdir(path) else (Path(path).stem or path)
+    return {"path": path, "name": name}
+
+
+def exe_of(path):
+    """Çalışıyor mu kontrolü için hedef exe yolu (küçük harf); uygun değilse ''."""
+    if is_shell(path) or os.path.isdir(path):
+        return ""
+    fi = QFileInfo(path)
+    if fi.isSymLink() and fi.symLinkTarget():
+        path = fi.symLinkTarget()
+    return os.path.normpath(path).lower()
+
+
+def open_shell(path):
+    """Bu Bilgisayar, Geri Dönüşüm Kutusu gibi kabuk öğelerini açar (ShellExecute)."""
+    import ctypes
+    sh = ctypes.windll.shell32
+    sh.ShellExecuteW.restype = ctypes.c_void_p
+    cmd = LAUNCH.get(path)
+    attempts = []
+    if cmd:
+        attempts.append((cmd, None))                      # shell:MyComputerFolder gibi
+        if cmd.startswith("shell:"):
+            attempts.append(("explorer.exe", cmd))
+    if path == CONTROL:
+        attempts.append(("control.exe", None))
+    if path.startswith("::{"):
+        attempts.append(("explorer.exe", "shell:" + path))
+    for file, params in attempts:
+        ret = sh.ShellExecuteW(None, "open", file, params, None, 1)
+        if (ret or 0) > 32:
+            return
+    raise OSError("Kabuk öğesi açılamadı")
+
+
+def open_path(p):
+    try:
+        os.startfile(p)
+    except Exception as ex:
+        QMessageBox.warning(None, APP, f"Açılamadı:\n{p}\n\n{ex}")
+
+
+_provider = None
+
+
+def provider():
+    global _provider
+    if _provider is None:
+        _provider = QFileIconProvider()
+    return _provider
+
+
+def load_pix(path):
+    """Dosya / klasör / kabuk öğesinin ikonunu 128px pixmap olarak döndürür."""
+    prov = provider()
+    if path == WINSETTINGS:
+        return make_gear_pix("#0a64c8", "#ffffff")
+    if path == CONTROL:
+        ctl = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "control.exe")
+        icon = prov.icon(QFileInfo(ctl))
+    elif path in SHELL_ICONS:
+        icon = prov.icon(SHELL_ICONS[path])
+    else:
+        fi = QFileInfo(path)
+        if fi.isSymLink():
+            tgt = fi.symLinkTarget()
+            if tgt and os.path.exists(tgt):
+                fi = QFileInfo(tgt)
+        icon = prov.icon(fi)
+    pm = icon.pixmap(QSize(128, 128))
+    if pm.isNull():
+        pm = QPixmap(128, 128)
+        pm.fill(QColor("#888888"))
+    return pm
+
+
+def make_gear_pix(bg="#4a4f57", fg="#e8eaed"):
+    pm = QPixmap(128, 128)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(bg))
+    p.drawRoundedRect(4, 4, 120, 120, 28, 28)
+    p.translate(64, 64)
+    p.setBrush(QColor(fg))
+    for i in range(8):
+        p.save()
+        p.rotate(i * 45)
+        p.drawRoundedRect(-8, -46, 16, 24, 3, 3)
+        p.restore()
+    p.drawEllipse(-34, -34, 68, 68)
+    p.setBrush(QColor(bg))
+    p.drawEllipse(-14, -14, 28, 28)
+    p.end()
+    return pm
+
+# ======================================================================
+#  Windows API (ctypes) - çalışan işlemler, dosya işlemleri, kabuk menüsü
+# ======================================================================
+FO_MOVE, FO_COPY, FO_DELETE = 1, 2, 3
+
+
+def shfileop(func, srcs, dest=None, flags=0):
+    """Explorer'ın kendi dosya işlemi (ilerleme penceresi, geri alma, Geri Dönüşüm)."""
+    import ctypes
+    from ctypes import wintypes
+    PTR = ctypes.c_void_p
+
+    class SHFILEOPSTRUCTW(ctypes.Structure):
+        _pack_ = 1 if ctypes.sizeof(PTR) == 4 else 8
+        _fields_ = [("hwnd", PTR), ("wFunc", wintypes.UINT), ("pFrom", PTR), ("pTo", PTR),
+                    ("fFlags", ctypes.c_ushort), ("fAnyOperationsAborted", wintypes.BOOL),
+                    ("hNameMappings", PTR), ("lpszProgressTitle", PTR)]
+
+    src_buf = ctypes.create_unicode_buffer("\0".join(srcs) + "\0\0")
+    dst_buf = ctypes.create_unicode_buffer(dest + "\0\0") if dest else None
+    op = SHFILEOPSTRUCTW()
+    op.wFunc = func
+    op.pFrom = ctypes.cast(src_buf, PTR).value
+    op.pTo = ctypes.cast(dst_buf, PTR).value if dst_buf else None
+    op.fFlags = flags
+    shell32 = ctypes.windll.shell32
+    shell32.SHFileOperationW.argtypes = [PTR]
+    shell32.SHFileOperationW.restype = ctypes.c_int
+    return shell32.SHFileOperationW(ctypes.byref(op))
+
+
+def run_with_files(app_path, files):
+    """Dosyaları bir uygulamanın üstüne bırakınca: uygulamayı o dosyalarla başlat."""
+    import ctypes
+    fi = QFileInfo(app_path)
+    if fi.isSymLink() and fi.symLinkTarget():
+        app_path = fi.symLinkTarget()
+    params = " ".join(f'"{f}"' for f in files)
+    ctypes.windll.shell32.ShellExecuteW(None, "open", app_path, params, None, 1)
+
+
+def shell_context_menu(hwnd, path, extras):
+    """Gerçek Windows kabuk (Explorer) sağ tık menüsünü gösterir.
+    extras: [(id, metin)] menünün sonuna eklenecek kendi komutlarımız (id >= 0x7001).
+    Dönüş: seçilen extra id'si ya da None. Hata olursa istisna fırlatır."""
+    import ctypes
+    from ctypes import wintypes
+    PTR = ctypes.c_void_p
+    shell32, ole32, user32 = ctypes.windll.shell32, ctypes.windll.ole32, ctypes.windll.user32
+
+    class GUID(ctypes.Structure):
+        _fields_ = [("a", wintypes.DWORD), ("b", wintypes.WORD), ("c", wintypes.WORD),
+                    ("d", ctypes.c_ubyte * 8)]
+
+    class CMINVOKECOMMANDINFO(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("fMask", wintypes.DWORD), ("hwnd", PTR),
+                    ("lpVerb", PTR), ("lpParameters", PTR), ("lpDirectory", PTR),
+                    ("nShow", ctypes.c_int), ("dwHotKey", wintypes.DWORD), ("hIcon", PTR)]
+
+    ole32.CLSIDFromString.argtypes = [wintypes.LPCWSTR, PTR]
+    shell32.SHParseDisplayName.argtypes = [wintypes.LPCWSTR, PTR, PTR, wintypes.ULONG, PTR]
+    shell32.SHParseDisplayName.restype = ctypes.c_long
+    shell32.SHBindToParent.argtypes = [PTR, PTR, PTR, PTR]
+    shell32.SHBindToParent.restype = ctypes.c_long
+    ole32.CoTaskMemFree.argtypes = [PTR]
+    user32.CreatePopupMenu.restype = PTR
+    user32.AppendMenuW.argtypes = [PTR, wintypes.UINT, PTR, wintypes.LPCWSTR]
+    user32.TrackPopupMenuEx.argtypes = [PTR, wintypes.UINT, ctypes.c_int, ctypes.c_int, PTR, PTR]
+    user32.TrackPopupMenuEx.restype = ctypes.c_int
+    user32.DestroyMenu.argtypes = [PTR]
+    user32.SetForegroundWindow.argtypes = [PTR]
+    user32.GetCursorPos.argtypes = [PTR]
+
+    def guid(s):
+        g = GUID()
+        ole32.CLSIDFromString(s, ctypes.byref(g))
+        return g
+
+    def vcall(obj, idx, argtypes, *args):
+        vt = PTR.from_address(obj).value
+        fn = PTR.from_address(vt + idx * ctypes.sizeof(PTR)).value
+        return ctypes.WINFUNCTYPE(ctypes.c_long, PTR, *argtypes)(fn)(obj, *args)
+
+    iid_sf = guid("{000214E6-0000-0000-C000-000000000046}")   # IShellFolder
+    iid_cm = guid("{000214E4-0000-0000-C000-000000000046}")   # IContextMenu
+
+    if not is_shell(path):
+        path = os.path.normpath(path)
+    pidl, attrs = PTR(), wintypes.ULONG()
+    if shell32.SHParseDisplayName(path, None, ctypes.byref(pidl), 0, ctypes.byref(attrs)) < 0:
+        raise OSError("SHParseDisplayName")
+    psf, child, pcm, hmenu = PTR(), PTR(), PTR(), None
+    try:
+        if shell32.SHBindToParent(pidl, ctypes.byref(iid_sf), ctypes.byref(psf),
+                                  ctypes.byref(child)) < 0:
+            raise OSError("SHBindToParent")
+        # IShellFolder::GetUIObjectOf (vtable idx 10)
+        hr = vcall(psf.value, 10, [PTR, wintypes.UINT, PTR, PTR, PTR, PTR],
+                   hwnd, 1, ctypes.byref(child), ctypes.byref(iid_cm), None, ctypes.byref(pcm))
+        if hr < 0 or not pcm.value:
+            raise OSError("GetUIObjectOf")
+        hmenu = user32.CreatePopupMenu()
+        # IContextMenu::QueryContextMenu (idx 3)
+        if vcall(pcm.value, 3, [PTR, wintypes.UINT, wintypes.UINT, wintypes.UINT, wintypes.UINT],
+                 hmenu, 0, 1, 0x6FFF, 0) < 0:
+            raise OSError("QueryContextMenu")
+        if extras:
+            user32.AppendMenuW(hmenu, 0x800, 0, None)       # MF_SEPARATOR
+            for cid, text in extras:
+                user32.AppendMenuW(hmenu, 0, cid, text)      # MF_STRING
+        pt = wintypes.POINT()
+        user32.GetCursorPos(ctypes.byref(pt))
+        user32.SetForegroundWindow(hwnd)
+        cmd = user32.TrackPopupMenuEx(hmenu, 0x0102, pt.x, pt.y, hwnd, None)  # RETURNCMD|RIGHTBUTTON
+        if cmd >= 0x7001:
+            return cmd
+        if cmd > 0:
+            info = CMINVOKECOMMANDINFO()
+            info.cbSize = ctypes.sizeof(info)
+            info.hwnd = hwnd
+            info.lpVerb = cmd - 1
+            info.nShow = 1
+            vcall(pcm.value, 4, [PTR], ctypes.byref(info))   # InvokeCommand (idx 4)
+        return None
+    finally:
+        if hmenu:
+            user32.DestroyMenu(hmenu)
+        if pcm.value:
+            vcall(pcm.value, 2, [])                          # Release
+        if psf.value:
+            vcall(psf.value, 2, [])
+        ole32.CoTaskMemFree(pidl)
+
+
+# ======================================================================
+#  Klasör içeriği menüsü
+# ======================================================================
+def fill_folder_menu(menu, path):
+    menu.addAction("Klasörü aç", lambda checked=False, p=path: open_path(p))
+    menu.addSeparator()
+    try:
+        entries = [e for e in os.scandir(path)
+                   if not e.name.startswith(".") and e.name.lower() != "desktop.ini"]
+    except Exception:
+        menu.addAction("(klasör okunamadı)").setEnabled(False)
+        return
+    entries.sort(key=lambda e: (not e.is_dir(), e.name.lower()))
+    prov = provider()
+    for e in entries[:40]:
+        icon = prov.icon(QFileInfo(e.path))
+        title = e.name.replace("&", "&&")
+        if len(title) > 50:
+            title = title[:47] + "…"
+        if e.is_dir():
+            sub = menu.addMenu(icon, title)
+            sub.aboutToShow.connect(
+                lambda s=sub, p=e.path: (not s.actions()) and fill_folder_menu(s, p))
+        else:
+            act = menu.addAction(icon, title)
+            act.triggered.connect(lambda checked=False, p=e.path: open_path(p))
+    if len(entries) > 40:
+        menu.addSeparator()
+        menu.addAction(f"… {len(entries) - 40} öğe daha").setEnabled(False)
+    if not entries:
+        menu.addAction("(boş)").setEnabled(False)
+
+# ======================================================================
+#  Sistem bilgisi: CPU / RAM (ctypes), sıcaklık / fan (LibreHardwareMonitor), medya (SMTC)
+# ======================================================================
+class SysStats:
+    """CPU ve RAM kullanımı. Ek paket yok, çok hafif (GetSystemTimes / GlobalMemoryStatusEx)."""
+
+    def __init__(self):
+        self._prev = None
+
+    def cpu(self):
+        try:
+            import ctypes
+            idle, kern, user = ctypes.c_ulonglong(), ctypes.c_ulonglong(), ctypes.c_ulonglong()
+            k32 = ctypes.windll.kernel32
+            k32.GetSystemTimes.argtypes = [ctypes.c_void_p] * 3
+            if not k32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kern), ctypes.byref(user)):
+                return None
+            cur = (idle.value, kern.value + user.value)   # kernel süresi boşta süresini de içerir
+            prev, self._prev = self._prev, cur
+            if prev is None:
+                return None
+            d_idle, d_total = cur[0] - prev[0], cur[1] - prev[1]
+            if d_total <= 0:
+                return None
+            return max(0, min(100, round(100 * (1 - d_idle / d_total))))
+        except Exception:
+            return None
+
+    @staticmethod
+    def ram():
+        try:
+            import ctypes
+
+            class MEMORYSTATUSEX(ctypes.Structure):
+                _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                            ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                            ("ullTotalPageFile", ctypes.c_ulonglong),
+                            ("ullAvailPageFile", ctypes.c_ulonglong),
+                            ("ullTotalVirtual", ctypes.c_ulonglong),
+                            ("ullAvailVirtual", ctypes.c_ulonglong),
+                            ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+            m = MEMORYSTATUSEX()
+            m.dwLength = ctypes.sizeof(m)
+            if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
+                return None
+            return int(m.dwMemoryLoad)
+        except Exception:
+            return None
+
+
+def parse_lhm(data):
+    """LibreHardwareMonitor / OpenHardwareMonitor data.json ağacından (sıcaklık, fan rpm)."""
+    temps, fans = [], []
+
+    def walk(node, path):
+        text = str(node.get("Text", ""))
+        val = str(node.get("Value", "") or "")
+        kids = node.get("Children") or []
+        p = path + [text]
+        if not kids and val:
+            m = re.match(r"\s*(-?\d+(?:[.,]\d+)?)\s*(.*)", val)
+            if m:
+                num = float(m.group(1).replace(",", "."))
+                unit = m.group(2).upper()
+                if "°C" in unit or unit.strip() == "C":
+                    temps.append((" ".join(p).lower(), num))
+                elif "RPM" in unit:
+                    fans.append((" ".join(p).lower(), num))
+        for k in kids:
+            walk(k, p)
+
+    walk(data, [])
+
+    temp = None
+    cpu_like = [t for t in temps if any(k in t[0] for k in ("cpu", "ryzen", "intel", "amd", "core"))]
+    pool = cpu_like or temps
+    for key in ("package", "tctl", "tdie", "average", "max"):
+        hit = [t for t in pool if key in t[0]]
+        if hit:
+            temp = hit[0][1]
+            break
+    if temp is None and pool:
+        temp = pool[0][1]
+    spin = [f[1] for f in fans if f[1] > 0]
+    return temp, (max(spin) if spin else None)
+
+
+def acpi_temp():
+    """Yedek: ACPI termal bölgesi (çoğu bilgisayarda yönetici izni gerekir / desteklenmez)."""
+    try:
+        cmd = ("(Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature "
+               "-ErrorAction Stop | Select-Object -First 1).CurrentTemperature")
+        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", cmd],
+                           capture_output=True, text=True, timeout=6, creationflags=0x08000000)
+        return round(float(r.stdout.strip()) / 10 - 273.15)
+    except Exception:
+        return None
+
+
+class SensorReader:
+    """Sıcaklık ve fan hızını arka planda okur (arayüzü bloklamaz)."""
+
+    def __init__(self):
+        self.temp = None
+        self.fan = None
+        self._busy = False
+        self._acpi_next = 0.0
+
+    def refresh(self, url):
+        if self._busy:
+            return
+        self._busy = True
+        threading.Thread(target=self._work, args=(url,), daemon=True).start()
+
+    def _work(self, url):
+        try:
+            try:
+                with urllib.request.urlopen(url, timeout=0.8) as r:
+                    data = json.loads(r.read().decode("utf-8", "ignore"))
+                self.temp, self.fan = parse_lhm(data)
+                return
+            except Exception:
+                pass
+            self.fan = None
+            if time.monotonic() >= self._acpi_next:      # dakikada bir yedek yöntemi dene
+                self._acpi_next = time.monotonic() + 60
+                self.temp = acpi_temp()
+        finally:
+            self._busy = False
+
+
+class MediaWatcher:
+    """Windows'ta o an çalan medya (Spotify, tarayıcı, VLC...) - SMTC. 'winrt' paketi gerekir."""
+
+    def __init__(self):
+        self.info = {"has": False}
+        self.ok = None          # None: bilinmiyor, False: winrt paketi yok
+        self.paused = False
+        self._stop = False
+        self._thread = None
+        self._loop = None
+        self._mgr = None
+        self._ver = 0
+
+    def start(self):
+        self._stop = False
+        if self._thread and self._thread.is_alive():
+            return
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        self._stop = True
+        self.info = {"has": False}
+
+    def _run(self):
+        try:
+            import asyncio
+            from winrt.windows.media.control import (
+                GlobalSystemMediaTransportControlsSessionManager as Mgr)
+        except Exception:
+            self.ok = False
+            return
+        self.ok = True
+        loop = asyncio.new_event_loop()
+        self._loop = loop
+        try:
+            loop.run_until_complete(self._main(asyncio, Mgr))
+        except Exception:
+            pass
+        finally:
+            self._loop = None
+            loop.close()
+
+    async def _main(self, asyncio, Mgr):
+        self._mgr = await Mgr.request_async()
+        last_key, thumb = None, None
+        while not self._stop:
+            if not self.paused:
+                try:
+                    s = self._mgr.get_current_session()
+                    if s is None:
+                        self.info = {"has": False}
+                        last_key = None
+                    else:
+                        props = await s.try_get_media_properties_async()
+                        playing = int(s.get_playback_info().playback_status) == 4   # PLAYING
+                        key = (props.title, props.artist)
+                        if key != last_key:
+                            last_key = key
+                            thumb = await self._thumb(props)
+                            self._ver += 1
+                        self.info = {"has": True, "title": props.title or "",
+                                     "artist": props.artist or "", "playing": playing,
+                                     "thumb": thumb, "ver": self._ver}
+                except Exception:
+                    pass
+            await asyncio.sleep(1.5)
+
+    async def _thumb(self, props):
+        try:
+            ref = props.thumbnail
+            if ref is None:
+                return None
+            from winrt.windows.storage.streams import DataReader
+            stream = await ref.open_read_async()
+            size = int(stream.size)
+            if size <= 0 or size > 4_000_000:
+                return None
+            reader = DataReader(stream)
+            await reader.load_async(size)
+            buf = bytearray(size)
+            reader.read_bytes(buf)
+            return bytes(buf)
+        except Exception:
+            return None
+
+    def command(self, name):
+        loop, mgr = self._loop, self._mgr
+        if not loop or not mgr:
+            return
+        import asyncio
+
+        async def go():
+            s = mgr.get_current_session()
+            if s is None:
+                return
+            if name == "prev":
+                await s.try_skip_previous_async()
+            elif name == "next":
+                await s.try_skip_next_async()
+            else:
+                await s.try_toggle_play_pause_async()
+
+        try:
+            asyncio.run_coroutine_threadsafe(go(), loop)
+        except Exception:
+            pass
+
+# ======================================================================
+#  Pencere / ses / pil / klavye / alan-ayırma yardımcıları (Windows API)
+# ======================================================================
+QUICK = [("start", "Başlat"), ("search", "Ara"), ("taskview", "Görev Görünümü"),
+         ("notif", "Bildirimler")]
+QUICK_KEYS = {"start": [0x5B], "search": [0x5B, 0x53], "taskview": [0x5B, 0x09],
+              "notif": [0x5B, 0x4E]}   # Win, Win+S, Win+Tab, Win+N
+
+
+def send_keys(vks):
+    try:
+        import ctypes
+        u = ctypes.windll.user32
+        for vk in vks:
+            u.keybd_event(vk, 0, 0, 0)
+        for vk in reversed(vks):
+            u.keybd_event(vk, 0, 2, 0)
+    except Exception:
+        pass
+
+
+class _Win:
+    def __init__(self):
+        import ctypes
+        from ctypes import wintypes
+        self.ct, self.wt = ctypes, wintypes
+        P = ctypes.c_void_p
+        u, k, d = ctypes.windll.user32, ctypes.windll.kernel32, ctypes.windll.dwmapi
+        self.u, self.k, self.d = u, k, d
+        u.IsWindowVisible.argtypes = [P]
+        u.IsIconic.argtypes = [P]
+        u.GetWindow.argtypes = [P, wintypes.UINT]
+        u.GetWindow.restype = P
+        u.GetWindowLongW.argtypes = [P, ctypes.c_int]
+        u.GetWindowLongW.restype = ctypes.c_long
+        u.GetWindowTextW.argtypes = [P, wintypes.LPWSTR, ctypes.c_int]
+        u.GetWindowThreadProcessId.argtypes = [P, P]
+        u.GetForegroundWindow.restype = P
+        u.SetForegroundWindow.argtypes = [P]
+        u.ShowWindow.argtypes = [P, ctypes.c_int]
+        u.PostMessageW.argtypes = [P, wintypes.UINT, P, P]
+        self.PROC = ctypes.WINFUNCTYPE(wintypes.BOOL, P, P)
+        u.EnumWindows.argtypes = [self.PROC, P]
+        d.DwmGetWindowAttribute.argtypes = [P, wintypes.DWORD, P, wintypes.DWORD]
+        k.OpenProcess.restype = wintypes.HANDLE
+        k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k.CloseHandle.argtypes = [wintypes.HANDLE]
+        k.QueryFullProcessImageNameW.argtypes = [
+            wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+        self.cache = {}
+
+    def exe_of_pid(self, pid):
+        if pid in self.cache:
+            return self.cache[pid]
+        exe = ""
+        h = self.k.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
+        if h:
+            buf = self.ct.create_unicode_buffer(1024)
+            size = self.wt.DWORD(1024)
+            if self.k.QueryFullProcessImageNameW(h, 0, buf, self.ct.byref(size)):
+                exe = os.path.normpath(buf.value).lower()
+            self.k.CloseHandle(h)
+        if len(self.cache) > 800:
+            self.cache.clear()
+        self.cache[pid] = exe
+        return exe
+
+
+_win = None
+
+
+def winapi():
+    global _win
+    if _win is None:
+        _win = _Win()
+    return _win
+
+
+def enum_windows():
+    """Alt+Tab listesine benzer pencere listesi ve ön plandaki pencere.
+    Dönüş: ([{'hwnd','title','exe'}], foreground_hwnd)"""
+    w = winapi()
+    ct = w.ct
+    out, buf, cloaked = [], ct.create_unicode_buffer(512), w.wt.DWORD()
+    me = os.getpid()
+
+    def cb(hwnd, lparam):
+        try:
+            u = w.u
+            if not u.IsWindowVisible(hwnd):
+                return True
+            ex = u.GetWindowLongW(hwnd, -20)             # GWL_EXSTYLE
+            if (ex & 0x80) and not (ex & 0x40000):       # TOOLWINDOW (APPWINDOW değilse)
+                return True
+            if u.GetWindow(hwnd, 4) and not (ex & 0x40000):   # sahibi olan pencere
+                return True
+            if u.GetWindowTextW(hwnd, buf, 512) <= 0:
+                return True
+            if w.d.DwmGetWindowAttribute(hwnd, 14, ct.byref(cloaked), 4) == 0 and cloaked.value:
+                return True                              # gizli (askıdaki UWP) pencere
+            pid = w.wt.DWORD()
+            u.GetWindowThreadProcessId(hwnd, ct.byref(pid))
+            if pid.value == me:
+                return True
+            exe = w.exe_of_pid(pid.value)
+            title = buf.value
+            if exe.endswith("\\explorer.exe") and title == "Program Manager":
+                return True
+            out.append({"hwnd": hwnd, "title": title, "exe": exe})
+        except Exception:
+            pass
+        return True
+
+    w.u.EnumWindows(w.PROC(cb), 0)
+    return out, (w.u.GetForegroundWindow() or 0)
+
+
+def activate_window(hwnd):
+    """Ön plandaysa küçült, değilse geri yükleyip öne getir (görev çubuğu davranışı)."""
+    try:
+        w = winapi()
+        u = w.u
+        if hwnd == u.GetForegroundWindow() and not u.IsIconic(hwnd):
+            u.ShowWindow(hwnd, 6)                        # SW_MINIMIZE
+            return
+        if u.IsIconic(hwnd):
+            u.ShowWindow(hwnd, 9)                        # SW_RESTORE
+        if not u.SetForegroundWindow(hwnd):              # engellenirse Alt hilesi
+            u.keybd_event(0x12, 0, 0, 0)
+            u.keybd_event(0x12, 0, 2, 0)
+            u.SetForegroundWindow(hwnd)
+    except Exception:
+        pass
+
+
+def close_window(hwnd):
+    try:
+        winapi().u.PostMessageW(hwnd, 0x10, 0, 0)        # WM_CLOSE
+    except Exception:
+        pass
+
+
+def audio_state(toggle_mute=False):
+    """Varsayılan çıkış aygıtı: (ses yüzdesi, sessiz mi) ya da None. Core Audio (COM, ctypes)."""
+    import ctypes
+    from ctypes import wintypes
+    PTR = ctypes.c_void_p
+    ole32 = ctypes.windll.ole32
+
+    class GUID(ctypes.Structure):
+        _fields_ = [("a", wintypes.DWORD), ("b", wintypes.WORD), ("c", wintypes.WORD),
+                    ("d", ctypes.c_ubyte * 8)]
+
+    ole32.CLSIDFromString.argtypes = [wintypes.LPCWSTR, PTR]
+    ole32.CoCreateInstance.argtypes = [PTR, PTR, wintypes.DWORD, PTR, PTR]
+    ole32.CoCreateInstance.restype = ctypes.c_long
+
+    def guid(s):
+        g = GUID()
+        ole32.CLSIDFromString(s, ctypes.byref(g))
+        return g
+
+    def vcall(obj, idx, argtypes, *args):
+        vt = PTR.from_address(obj).value
+        fn = PTR.from_address(vt + idx * ctypes.sizeof(PTR)).value
+        return ctypes.WINFUNCTYPE(ctypes.c_long, PTR, *argtypes)(fn)(obj, *args)
+
+    enum, dev, vol = PTR(), PTR(), PTR()
+    try:
+        clsid = guid("{BCDE0395-E52F-467C-8E3D-C4579291692E}")    # MMDeviceEnumerator
+        iid_enum = guid("{A95664D2-9614-4F35-A746-DE8DB63617E6}")
+        iid_vol = guid("{5CDF2C82-841E-4546-9722-0CF74078229A}")  # IAudioEndpointVolume
+        if ole32.CoCreateInstance(ctypes.byref(clsid), None, 23, ctypes.byref(iid_enum),
+                                  ctypes.byref(enum)) < 0:
+            return None
+        # IMMDeviceEnumerator::GetDefaultAudioEndpoint(eRender, eMultimedia)
+        if vcall(enum.value, 4, [wintypes.UINT, wintypes.UINT, PTR], 0, 1, ctypes.byref(dev)) < 0:
+            return None
+        # IMMDevice::Activate
+        if vcall(dev.value, 3, [PTR, wintypes.DWORD, PTR, PTR],
+                 ctypes.byref(iid_vol), 23, None, ctypes.byref(vol)) < 0:
+            return None
+        mute = wintypes.BOOL()
+        if toggle_mute:
+            vcall(vol.value, 15, [PTR], ctypes.byref(mute))                # GetMute
+            vcall(vol.value, 14, [wintypes.BOOL, PTR], 0 if mute.value else 1, None)   # SetMute
+        level = ctypes.c_float()
+        vcall(vol.value, 9, [PTR], ctypes.byref(level))                    # GetMasterVolumeLevelScalar
+        vcall(vol.value, 15, [PTR], ctypes.byref(mute))
+        return round(level.value * 100), bool(mute.value)
+    except Exception:
+        return None
+    finally:
+        for obj in (vol, dev, enum):
+            try:
+                if obj.value:
+                    vcall(obj.value, 2, [])                                # Release
+            except Exception:
+                pass
+
+
+def battery_status():
+    """(yüzde, şarjda mı) ya da None (pil yoksa)."""
+    try:
+        import ctypes
+
+        class SPS(ctypes.Structure):
+            _fields_ = [("ac", ctypes.c_ubyte), ("flag", ctypes.c_ubyte), ("pct", ctypes.c_ubyte),
+                        ("sys", ctypes.c_ubyte), ("life", ctypes.c_ulong), ("full", ctypes.c_ulong)]
+        s = SPS()
+        if not ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(s)):
+            return None
+        if s.flag & 128 or s.pct == 255:
+            return None
+        return int(s.pct), s.ac == 1
+    except Exception:
+        return None
+
+
+def appbar_apply(hwnd, rect, enable):
+    """Ekranın üstünde yer ayırır (AppBar): büyütülmüş pencereler dock'un altından başlar.
+    rect = (sol, üst, sağ, alt) piksel; enable=False ise ayrılan alanı serbest bırakır."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        PTR = ctypes.c_void_p
+
+        class APPBARDATA(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("hWnd", PTR), ("uCallbackMessage", wintypes.UINT),
+                        ("uEdge", wintypes.UINT), ("rc", wintypes.RECT), ("lParam", PTR)]
+        sh = ctypes.windll.shell32
+        sh.SHAppBarMessage.argtypes = [wintypes.DWORD, PTR]
+        sh.SHAppBarMessage.restype = PTR
+        abd = APPBARDATA()
+        abd.cbSize = ctypes.sizeof(abd)
+        abd.hWnd = hwnd
+        if not enable:
+            sh.SHAppBarMessage(1, ctypes.byref(abd))          # ABM_REMOVE
+            return
+        abd.uCallbackMessage = 0x8000 + 77
+        sh.SHAppBarMessage(0, ctypes.byref(abd))              # ABM_NEW (zaten kayıtlıysa zararsız)
+        abd.uEdge = 1                                         # ABE_TOP
+        abd.rc.left, abd.rc.top, abd.rc.right, abd.rc.bottom = rect
+        sh.SHAppBarMessage(2, ctypes.byref(abd))              # ABM_QUERYPOS
+        abd.rc.bottom = abd.rc.top + (rect[3] - rect[1])
+        sh.SHAppBarMessage(3, ctypes.byref(abd))              # ABM_SETPOS
+    except Exception:
+        pass
+
+
+def draw_media_btn(p, kind, r, fg):
+    cx, cy, s = r.center().x(), r.center().y(), r.width() * 0.22
+    p.setPen(Qt.NoPen)
+    p.setBrush(fg)
+    if kind == "play":
+        p.drawPolygon(QPolygonF([QPointF(cx - s * 0.8, cy - s * 1.2), QPointF(cx - s * 0.8, cy + s * 1.2),
+                                 QPointF(cx + s * 1.2, cy)]))
+    elif kind == "pause":
+        p.drawRoundedRect(QRectF(cx - s * 0.95, cy - s * 1.1, s * 0.7, s * 2.2), 1, 1)
+        p.drawRoundedRect(QRectF(cx + s * 0.25, cy - s * 1.1, s * 0.7, s * 2.2), 1, 1)
+    elif kind == "prev":
+        p.drawRect(QRectF(cx - s * 1.1, cy - s, s * 0.3, s * 2))
+        p.drawPolygon(QPolygonF([QPointF(cx + s * 1.1, cy - s), QPointF(cx + s * 1.1, cy + s),
+                                 QPointF(cx - s * 0.6, cy)]))
+    else:
+        p.drawRect(QRectF(cx + s * 0.8, cy - s, s * 0.3, s * 2))
+        p.drawPolygon(QPolygonF([QPointF(cx - s * 1.1, cy - s), QPointF(cx - s * 1.1, cy + s),
+                                 QPointF(cx + s * 0.6, cy)]))
+
+# ======================================================================
+#  Dock
+# ======================================================================
+class Dock(QWidget):
+    def __init__(self, cfg):
+        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
+                         | Qt.WindowDoesNotAcceptFocus)
+        self.cfg = cfg
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setMouseTracking(True)
+        self.setAcceptDrops(True)
+
+        self.gear_pix = make_gear_pix()
+        self.sysstats = SysStats()
+        self.sens = SensorReader()
+        self.watcher = MediaWatcher()
+        self.ipix, self.iexe, self.item_hw = [], [], []
+        self.cells, self.scales, self.targets = [], [], []
+        self.item_off = 0
+        self.win_groups, self.win_order, self.win_titles = [], [], {}
+        self.pix_cache = {}
+        self.fg_hwnd = 0
+        self._win_sig = None
+        self._win_keys = None
+        self.cpu_pct = self.ram_pct = None
+        self.vol = self.bat = None
+        self.clock_time = self.clock_date = ""
+        self.media_info = {"has": False}
+        self.media_pix = None
+        self._media_key = None
+        self._sens_sig = None
+        self._avail_sig = None
+        self._appbar_h = None
+        self.btn_press = None
+        self.tick = 0
+        self.gear_on = False
+        self.sys_dark = system_is_dark()
+        self.mouse_x = self.mouse_y = None
+        self.hover = -1
+        self.drop_idx = -1
+        self.pressed = -1
+        self.press_x = self.press_y = 0.0
+        self.dragged = False
+        self.drag_out = False
+        self.bounce_idx = -1
+        self.bounce_start = 0.0
+        self.shown = True
+        self.tab_mode = False
+        self.menu_open = False
+        self.settings_dlg = None
+        self.info_x = self.div_x = 0.0
+        self.info_w = 0
+        self.base = 28
+        self.maxs = 1.3
+        self.W = self.H = 100
+        self.sfont = self.tfont = self.font()
+
+        self.timer = QTimer(self)
+        self.timer.setInterval(16)
+        self.timer.timeout.connect(self.step)
+
+        self.hide_timer = QTimer(self)
+        self.hide_timer.setSingleShot(True)
+        self.hide_timer.setInterval(500)
+        self.hide_timer.timeout.connect(lambda: self.slide(False))
+
+        self.anim = QPropertyAnimation(self, b"pos", self)
+        self.anim.setDuration(170)
+        self.anim.setEasingCurve(QEasingCurve.OutCubic)
+        self.anim.finished.connect(self._anim_done)
+
+        # pencereler, bilgi alanı, saat, tema: 1 sn'de bir (sadece dock görünürken)
+        self.poll_timer = QTimer(self)
+        self.poll_timer.setInterval(1000)
+        self.poll_timer.timeout.connect(self.poll)
+        self.poll_timer.start()
+
+        self.balloon = None
+        self.balloon_show = QTimer(self)
+        self.balloon_show.setSingleShot(True)
+        self.balloon_show.setInterval(120)
+        self.balloon_show.timeout.connect(self.show_balloon)
+        self.balloon_hide = QTimer(self)
+        self.balloon_hide.setSingleShot(True)
+        self.balloon_hide.setInterval(300)
+        self.balloon_hide.timeout.connect(self.hide_balloon)
+
+        self.reload()
+
+    # ---------- veri ----------
+    @property
+    def items(self):
+        return self.cfg["items"]
+
+    def item_idx(self, ci):
+        ip = ci - self.item_off
+        if 0 <= ci < len(self.cells) and self.cells[ci]["t"] == "item" and 0 <= ip < len(self.items):
+            return ip
+        return -1
+
+    def reload(self):
+        """Sabitlenmiş öğeleri ve tüm yerleşimi baştan kurar."""
+        c = self.cfg
+        self.ipix = [load_pix(it["path"]) for it in self.items]
+        self.iexe = [exe_of(it["path"]) for it in self.items]
+        self.item_hw = [[] for _ in self.items]
+        self.gear_on = c["gear_mode"] == "always"
+        self._win_sig = None
+        self._win_keys = None
+        self._ready = False
+        self.build_cells()
+        self.poll_sys(force=True)
+        self.relayout()
+        self._ready = True
+        self.poll_windows(force=True)
+        self.sync_services()
+        self.update_appbar(force=True)
+        self.update()
+
+    def build_cells(self):
+        c = self.cfg
+        groups = []
+        if c["show_quick"]:
+            groups.append([{"t": "quick", "id": k, "name": n} for k, n in QUICK])
+        item_gi = len(groups)
+        groups.append([{"t": "item", "name": it["name"], "pix": self.ipix[i],
+                        "hw": self.item_hw[i] if i < len(self.item_hw) else []}
+                       for i, it in enumerate(self.items)])
+        wins = []
+        if c["show_windows"]:
+            for g in self.win_groups:
+                pm = self.pix_cache.get(g["exe"])
+                if pm is None:
+                    pm = self.pix_cache[g["exe"]] = load_pix(g["exe"])
+                wins.append({"t": "win", "key": g["key"], "name": g["name"], "pix": pm,
+                             "hw": g["hw"], "exe": g["exe"]})
+        groups.append(wins)
+        if self.gear_on:
+            groups.append([{"t": "gear", "name": "Ayarlar", "pix": self.gear_pix}])
+        cells, self.item_off = [], 0
+        for gi, g in enumerate(groups):
+            if not g:
+                continue
+            if cells:
+                cells.append({"t": "sep"})
+            if gi == item_gi:
+                self.item_off = len(cells)
+            cells.extend(g)
+        self.cells = cells
+        self.scales = [1.0] * len(cells)
+        self.targets = [1.0] * len(cells)
+
+    def set_gear(self, on):
+        """gear_mode == 'hover': çark sadece fare dock'un üstündeyken görünür."""
+        if on == self.gear_on:
+            return
+        self.gear_on = on
+        self.build_cells()
+        self.update()
+
+    # ---------- yerleşim ----------
+    def _apply_base(self, b):
+        self.base = b
+        self.pad = max(4, b // 7)
+        self.gap = max(3, b // 9)
+        self.px = self.pad + 6
+        self.sepw = 9
+        self.div = 14
+        self.iblock_gap = 14
+        self.amp = min(b * 0.3, TOP + self.pad - 1)
+        self.compute_info_metrics()
+
+    def compute_info_metrics(self):
+        c = self.cfg
+        self.sfont = QFont(self.font())
+        self.sfont.setPointSizeF(8.5)
+        self.tfont = QFont(self.sfont)
+        self.tfont.setBold(True)
+        fm, fmb = QFontMetrics(self.sfont), QFontMetrics(self.tfont)
+        self.art_s = int(self.base * 0.78)
+        self.media_w = self.art_s if (c["show_media"] and self.media_info.get("has")) else 0
+        segs = []
+        if c["show_cpu"]:
+            segs.append("CPU 100%")
+        if c["show_ram"]:
+            segs.append("RAM 100%")
+        if c["show_temp"] and self.sens.temp is not None:
+            segs.append("100 °C")
+        if c["show_fan"] and self.sens.fan is not None:
+            segs.append("9999 rpm")
+        self.stats_w = (fm.horizontalAdvance("   ".join(segs)) + 4) if segs else 0
+        self.vol_w = (fm.horizontalAdvance("Ses kapalı") + 4) if (c["show_volume"] and self.vol is not None) else 0
+        self.bat_w = (fm.horizontalAdvance("Pil 100% ⚡") + 4) if (c["show_battery"] and self.bat is not None) else 0
+        self.clock_w = (max(fmb.horizontalAdvance("00:00"), fm.horizontalAdvance("00 Mmm Mmm")) + 6) \
+            if c["show_clock"] else 0
+        ws = [w for _, w in self.info_blocks()]
+        self.info_w = (sum(ws) + self.iblock_gap * (len(ws) - 1)) if ws else 0
+
+    def info_blocks(self):
+        return [(k, w) for k, w in (("media", self.media_w), ("stats", self.stats_w),
+                                    ("vol", self.vol_w), ("bat", self.bat_w),
+                                    ("clock", self.clock_w)) if w]
+
+    def relayout(self):
+        """Pencere boyutunu ve ikon boyutunu hesaplar; ekrana sığmazsa ikonları küçültür."""
+        cfgb = int(self.cfg["icon_size"])
+        self.maxs = float(self.cfg["max_scale"])
+        g = QApplication.primaryScreen().geometry()
+        extra_gear = 1 if (self.cfg["gear_mode"] == "hover" and not self.gear_on) else 0
+        n_ic = sum(1 for k in self.cells if k["t"] != "sep") + extra_gear
+        n_sep = sum(1 for k in self.cells if k["t"] == "sep")
+        self._apply_base(cfgb)
+        if n_ic:
+            fixed = (self.div + self.info_w if self.info_w else 0) + 2 * self.px + n_sep * (self.sepw + self.gap)
+            avail = g.width() * 0.88 - fixed
+            per = int(avail / n_ic - self.gap)
+            if per < cfgb:
+                self._apply_base(max(18, per))
+        n = len(self.cells) + extra_gear
+        n_sep_total = n_sep
+        n_icons = n - n_sep_total
+        icons_w = (n_icons * self.base + n_sep_total * self.sepw + max(0, n - 1) * self.gap) if n else 0
+        if n and self.info_w:
+            self.rest_bar_w = icons_w + self.div + self.info_w + 2 * self.px
+        elif n:
+            self.rest_bar_w = icons_w + 2 * self.px
+        elif self.info_w:
+            self.rest_bar_w = self.info_w + 2 * self.px
+        else:
+            self.rest_bar_w = 200
+        extra = int(self.base * (self.maxs - 1) * 2.2) + self.pad + 4
+        self.W = int(self.rest_bar_w + 2 * extra)
+        self.H = int(TOP + 2 * self.pad + self.base * self.maxs + LABEL_ZONE)
+        self.rest_bar_h = 2 * self.pad + self.base
+        self.resize(self.W, self.H)
+        self.reposition()
+        self.update_appbar()
+
+    def layout_rects(self):
+        n = len(self.cells)
+        sizes = [self.sepw if self.cells[i]["t"] == "sep" else self.base * self.scales[i]
+                 for i in range(n)]
+        icon_w = (sum(sizes) + self.gap * (n - 1)) if n else 0
+        big = max([s for i, s in enumerate(sizes) if self.cells[i]["t"] != "sep"] + [self.base])
+        info = self.info_w
+        if n and info:
+            bar_w = icon_w + self.div + info + 2 * self.px
+        elif n:
+            bar_w = icon_w + 2 * self.px
+        elif info:
+            bar_w = info + 2 * self.px
+        else:
+            bar_w = 200.0
+        bar = QRectF((self.W - bar_w) / 2, TOP, bar_w, 2 * self.pad + big)
+        x, y, rects = bar.left() + self.px, TOP + self.pad, []
+        for i in range(n):
+            s = sizes[i]
+            rects.append(QRectF(x, y, s, self.base if self.cells[i]["t"] == "sep" else s))
+            x += s + self.gap
+        self.info_x = (bar.left() + self.px + icon_w + self.div) if n else bar.left() + self.px
+        self.div_x = bar.left() + self.px + icon_w + self.div / 2
+        return bar, rects
+
+    def rest_centers(self):
+        n = len(self.cells)
+        icons_w = sum(self.sepw if k["t"] == "sep" else self.base for k in self.cells) \
+            + self.gap * max(0, n - 1)
+        total = icons_w + ((self.div + self.info_w) if (n and self.info_w) else self.info_w) + 2 * self.px
+        if not n and not self.info_w:
+            total = 200
+        x = (self.W - total) / 2 + self.px
+        cy = TOP + self.pad + self.base / 2
+        out = []
+        for k in self.cells:
+            w = self.sepw if k["t"] == "sep" else self.base
+            out.append((x + w / 2, cy))
+            x += w + self.gap
+        return out
+
+    def index_at(self, pos):
+        _, rects = self.layout_rects()
+        for i, r in enumerate(rects):
+            if self.cells[i]["t"] == "sep":
+                continue
+            if r.adjusted(-self.gap / 2, -self.pad, self.gap / 2, self.pad).contains(pos):
+                return i
+        return -1
+
+    def info_parts(self):
+        self.layout_rects()
+        parts, x = {}, self.info_x
+        y, h = TOP + self.pad, self.base
+        for key, w in self.info_blocks():
+            parts[key] = QRectF(x, y, w, h)
+            x += w + self.iblock_gap
+        if "media" in parts:
+            m = parts["media"]
+            parts["art"] = QRectF(m.left(), m.top() + (h - self.art_s) / 2, self.art_s, self.art_s)
+        return parts
+
+    def info_button_at(self, pos):
+        parts = self.info_parts()
+        if "vol" in parts and parts["vol"].contains(pos):
+            return "vol"
+        return None
+
+    def media_rect(self):
+        return self.info_parts().get("media")
+
+    def update_balloon_hover(self, pos):
+        r = self.media_rect()
+        if r and r.contains(pos):
+            self.balloon_hide.stop()
+            if not (self.balloon and self.balloon.isVisible()):
+                self.balloon_show.start()
+        else:
+            self.balloon_show.stop()
+            if self.balloon and self.balloon.isVisible() and not self.balloon.underMouse():
+                self.balloon_hide.start()
+
+    def show_balloon(self):
+        if not self.media_info.get("has") or not self.isVisible():
+            return
+        r = self.media_rect()
+        if r is None:
+            return
+        if self.balloon is None:
+            self.balloon = MediaBalloon(self)
+        self.balloon.set_media(self.media_info, self.media_pix)
+        bar, _ = self.layout_rects()
+        self.balloon.place(self.mapToGlobal(QPoint(int(r.center().x()), int(bar.bottom()) + 6)))
+        self.balloon.show()
+        self.balloon.raise_()
+
+    def hide_balloon(self):
+        if self.balloon is not None:
+            self.balloon.hide()
+
+    # ---------- periyodik kontrol ----------
+    def poll(self):
+        self.tick += 1
+        if self.tick % 3 == 0:
+            d = system_is_dark()
+            if d != self.sys_dark:
+                self.sys_dark = d
+                self.update()
+        active = self.shown and self.isVisible()
+        self.watcher.paused = not (active and self.cfg["show_media"])
+        if not active:
+            return
+        self.poll_windows()
+        self.poll_sys()
+
+    def sync_services(self):
+        if self.cfg["show_media"]:
+            self.watcher.start()
+        else:
+            self.watcher.stop()
+        self._media_key = None
+        self._sens_sig = None
+
+    def poll_sys(self, force=False):
+        c = self.cfg
+        changed = False
+        if c["show_clock"]:
+            now, loc = QDateTime.currentDateTime(), QLocale.system()
+            t, d = loc.toString(now, "HH:mm"), loc.toString(now, "d MMM ddd")
+            if (t, d) != (self.clock_time, self.clock_date):
+                self.clock_time, self.clock_date, changed = t, d, True
+        if c["show_cpu"]:
+            v = self.sysstats.cpu()
+            if v is not None and v != self.cpu_pct:
+                self.cpu_pct, changed = v, True
+        if c["show_ram"]:
+            v = self.sysstats.ram()
+            if v is not None and v != self.ram_pct:
+                self.ram_pct, changed = v, True
+        if c["show_volume"] and (force or self.tick % 2 == 0):
+            v = audio_state()
+            if v != self.vol:
+                self.vol, changed = v, True
+        if c["show_battery"] and (force or self.tick % 10 == 0):
+            b = battery_status()
+            if b != self.bat:
+                self.bat, changed = b, True
+        if c["show_temp"] or c["show_fan"]:
+            if force or self.tick % 3 == 0:
+                self.sens.refresh(c["sensor_url"])
+            sig = (self.sens.temp, self.sens.fan)
+            if sig != self._sens_sig:
+                self._sens_sig, changed = sig, True
+        if c["show_media"]:
+            info = self.watcher.info
+            key = (info.get("has"), info.get("title"), info.get("artist"),
+                   info.get("playing"), info.get("ver"), self.watcher.ok)
+            if key != self._media_key:
+                self._media_key = key
+                self.media_info = info
+                self.media_pix = None
+                data = info.get("thumb")
+                if data:
+                    pm = QPixmap()
+                    if pm.loadFromData(data) and not pm.isNull():
+                        side = min(pm.width(), pm.height())
+                        pm = pm.copy((pm.width() - side) // 2, (pm.height() - side) // 2, side, side)
+                        self.media_pix = pm.scaled(96, 96, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+                if self.balloon and self.balloon.isVisible():
+                    if info.get("has"):
+                        self.balloon.set_media(info, self.media_pix)
+                    else:
+                        self.hide_balloon()
+                changed = True
+        avail = (self.sens.temp is not None, self.sens.fan is not None,
+                 self.vol is not None, self.bat is not None,
+                 bool(self.media_info.get("has")))
+        if avail != self._avail_sig:
+            self._avail_sig = avail
+            if self._ready and not force:
+                self.relayout()
+                return
+        if changed:
+            self.update()
+
+    def poll_windows(self, force=False):
+        """Açık pencereleri okur: sabitlenmiş uygulamaların 'çalışıyor' durumu + sabitlenmemiş pencereler."""
+        try:
+            wins, fg = enum_windows()
+        except Exception:
+            return
+        item_hw = [[] for _ in self.items]
+        others, titles = {}, {}
+        for w in wins:
+            h, exe = w["hwnd"], w["exe"]
+            titles[h] = w["title"]
+            matched = False
+            for i, ex in enumerate(self.iexe):
+                if ex and (ex == exe or os.path.basename(ex) == os.path.basename(exe)):
+                    item_hw[i].append(h)
+                    matched = True
+                    break
+            if matched or not self.cfg["show_windows"] or not exe:
+                continue
+            uwp = exe.endswith("applicationframehost.exe")
+            key = f"uwp:{h}" if uwp else exe
+            g = others.setdefault(key, {"key": key, "exe": exe, "hw": [],
+                                        "name": w["title"] if uwp else (Path(exe).stem or exe)})
+            g["hw"].append(h)
+        for k in list(others):                    # kararlı sıra: ilk görülme sırası
+            if k not in self.win_order:
+                self.win_order.append(k)
+        self.win_order = [k for k in self.win_order if k in others]
+        groups = [others[k] for k in self.win_order]
+        keys = [g["key"] for g in groups]
+        sig = (tuple(tuple(h) for h in item_hw), tuple((g["key"], tuple(g["hw"])) for g in groups), fg)
+        if sig == self._win_sig and not force:
+            return
+        self._win_sig = sig
+        self.fg_hwnd = fg
+        self.win_titles = titles
+        self.item_hw = item_hw
+        self.win_groups = groups
+        if keys != self._win_keys:
+            self._win_keys = keys
+            self.build_cells()
+            self.relayout()
+            if self.mouse_x is not None:
+                self.update_targets(self.mouse_x, self.mouse_y or 0)
+        else:
+            for ci, c in enumerate(self.cells):
+                if c["t"] == "item":
+                    ip = ci - self.item_off
+                    if 0 <= ip < len(item_hw):
+                        c["hw"] = item_hw[ip]
+                elif c["t"] == "win":
+                    for g in groups:
+                        if g["key"] == c["key"]:
+                            c["hw"] = g["hw"]
+        self.update()
+
+    # ---------- tema ----------
+    def colors(self):
+        t = self.cfg["theme"]
+        if t == "custom":
+            base = QColor(self.cfg["color"])
+        elif t == "light" or (t == "auto" and not self.sys_dark):
+            base = QColor("#f3f3f3")
+        else:
+            base = QColor("#1e1e1e")
+        return base, base.lightness() < 128
+
+    # ---------- konum / gizleme / alan ayırma ----------
+    def target_pos(self, show):
+        g = QApplication.primaryScreen().geometry()
+        x = g.x() + (g.width() - self.width()) // 2
+        y = g.y() if show else g.y() - (self.height() - TAB_H)
+        return QPoint(x, y)
+
+    def reposition(self):
+        self.move(self.target_pos(self.shown))
+
+    def update_appbar(self, force=False):
+        """'Ekranda yer ayır' açıksa üstte yer ayırır (otomatik gizleme açıkken ayrılmaz)."""
+        want = bool(self.cfg["reserve_space"] and not self.cfg["autohide"])
+        try:
+            hwnd = int(self.winId())
+        except Exception:
+            return
+        if not want:
+            if self._appbar_h is not None:
+                appbar_apply(hwnd, (0, 0, 0, 0), False)
+                self._appbar_h = None
+            return
+        scr = QApplication.primaryScreen()
+        dpr = scr.devicePixelRatio()
+        g = scr.geometry()
+        h = int((TOP + self.rest_bar_h + 4) * dpr)
+        if not force and h == self._appbar_h:
+            return
+        self._appbar_h = h
+        left, top = int(g.x() * dpr), int(g.y() * dpr)
+        appbar_apply(hwnd, (left, top, left + int(g.width() * dpr), top + h), True)
+
+    def remove_appbar(self):
+        try:
+            if self._appbar_h is not None:
+                appbar_apply(int(self.winId()), (0, 0, 0, 0), False)
+                self._appbar_h = None
+        except Exception:
+            pass
+
+    def slide(self, show):
+        if not show and (self.menu_open or self.settings_dlg is not None
+                         or (self.balloon is not None and self.balloon.isVisible())):
+            return
+        self.shown = show
+        if show:
+            self.tab_mode = False
+        self.anim.stop()
+        self.anim.setStartValue(self.pos())
+        self.anim.setEndValue(self.target_pos(show))
+        self.anim.start()
+        self.update()
+
+    def _anim_done(self):
+        self.tab_mode = not self.shown
+        self.update()
+
+    def after_menu(self):
+        if not self.underMouse():
+            self.hover = -1
+            if self.cfg["gear_mode"] == "hover":
+                self.set_gear(False)
+            if self.cfg["autohide"]:
+                self.hide_timer.start()
+
+    def enterEvent(self, e):
+        self.hide_timer.stop()
+        if self.cfg["autohide"] and not self.shown:
+            self.slide(True)
+        if self.cfg["gear_mode"] == "hover":
+            self.set_gear(True)
+
+    def leaveEvent(self, e):
+        self.balloon_show.stop()
+        if self.balloon and self.balloon.isVisible():
+            self.balloon_hide.start()
+        self.mouse_x = self.mouse_y = None
+        self.hover = -1
+        self.targets = [1.0] * len(self.scales)
+        self.timer.start()
+        if self.menu_open:
+            return
+        if self.cfg["gear_mode"] == "hover":
+            self.set_gear(False)
+        if self.cfg["autohide"]:
+            self.hide_timer.start()
+
+    # ---------- animasyon ----------
+    def update_targets(self, mx, my):
+        sx = self.base * 1.5
+        self.targets = [
+            1.0 if k["t"] == "sep" else 1 + (self.maxs - 1) * math.exp(-((mx - cx) / sx) ** 2)
+            for (cx, _), k in zip(self.rest_centers(), self.cells)]
+        if not self.timer.isActive():
+            self.timer.start()
+
+    def step(self):
+        done = True
+        for i, t in enumerate(self.targets):
+            d = t - self.scales[i]
+            if abs(d) > 0.004:
+                self.scales[i] += d * 0.35
+                done = False
+            else:
+                self.scales[i] = t
+        if self.bounce_idx >= 0:
+            if time.monotonic() - self.bounce_start >= 0.7:
+                self.bounce_idx = -1
+            else:
+                done = False
+        self.update()
+        if done:
+            self.timer.stop()
+
+    def bounce(self, ci):
+        self.bounce_idx = ci
+        self.bounce_start = time.monotonic()
+        self.timer.start()
+
+    def bounce_off(self, i):
+        if i != self.bounce_idx:
+            return 0.0
+        t = (time.monotonic() - self.bounce_start) / 0.7
+        if t >= 1:
+            return 0.0
+        return -self.amp * abs(math.sin(math.pi * 2 * t)) * (1 - t)
+
+    # ---------- çizim ----------
+    def draw_quick(self, p, kind, r, fg):
+        w = r.width()
+        cx, cy = r.center().x(), r.center().y()
+        pen = QPen(fg, max(1.4, w * 0.055))
+        pen.setCapStyle(Qt.RoundCap)
+        pen.setJoinStyle(Qt.RoundJoin)
+        if kind == "start":                                   # Windows logosu
+            g, s = w * 0.05, w * 0.2
+            x0, y0 = cx - s - g / 2, cy - s - g / 2
+            p.setPen(Qt.NoPen)
+            p.setBrush(fg)
+            for dx in (0, s + g):
+                for dy in (0, s + g):
+                    p.drawRoundedRect(QRectF(x0 + dx, y0 + dy, s, s), 1.5, 1.5)
+            return
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        if kind == "search":
+            p.drawEllipse(QPointF(cx - w * 0.05, cy - w * 0.05), w * 0.2, w * 0.2)
+            p.drawLine(QPointF(cx + w * 0.09, cy + w * 0.09), QPointF(cx + w * 0.27, cy + w * 0.27))
+        elif kind == "taskview":
+            p.drawRoundedRect(QRectF(cx - w * 0.3, cy - w * 0.25, w * 0.5, w * 0.36), 3, 3)
+            p.drawRoundedRect(QRectF(cx - w * 0.2, cy - w * 0.1, w * 0.5, w * 0.36), 3, 3)
+        else:                                                 # bildirim merkezi
+            p.drawRoundedRect(QRectF(cx - w * 0.3, cy - w * 0.27, w * 0.6, w * 0.42), 4, 4)
+            p.drawPolyline(QPolygonF([QPointF(cx - w * 0.12, cy + w * 0.15),
+                                      QPointF(cx - w * 0.12, cy + w * 0.28),
+                                      QPointF(cx + w * 0.02, cy + w * 0.15)]))
+
+    def stats_segments(self):
+        c, segs = self.cfg, []
+        if c["show_cpu"] and self.cpu_pct is not None:
+            segs.append(f"CPU {self.cpu_pct}%")
+        if c["show_ram"] and self.ram_pct is not None:
+            segs.append(f"RAM {self.ram_pct}%")
+        if c["show_temp"] and self.sens.temp is not None:
+            segs.append(f"{self.sens.temp:.0f} °C")
+        if c["show_fan"] and self.sens.fan is not None:
+            segs.append(f"{self.sens.fan:.0f} rpm")
+        return segs
+
+    def draw_info(self, p, fg):
+        if not self.info_w:
+            return
+        parts = self.info_parts()
+        dim = QColor(fg)
+        dim.setAlpha(150)
+        line = QColor(fg)
+        line.setAlpha(28)
+        txt = QColor(fg.red(), fg.green(), fg.blue(), 215)
+
+        if "media" in parts:
+            art = parts["art"]
+            if self.media_pix:
+                path = QPainterPath()
+                path.addRoundedRect(art, 4, 4)
+                p.save()
+                p.setClipPath(path)
+                p.drawPixmap(art, self.media_pix, QRectF(self.media_pix.rect()))
+                p.restore()
+            else:
+                p.setPen(Qt.NoPen)
+                p.setBrush(line)
+                p.drawRoundedRect(art, 4, 4)
+                p.setPen(dim)
+                p.setFont(self.tfont)
+                p.drawText(art, Qt.AlignCenter, "♪")
+
+        p.setFont(self.sfont)
+        if "stats" in parts:
+            p.setPen(txt)
+            p.drawText(parts["stats"], Qt.AlignLeft | Qt.AlignVCenter, "   ".join(self.stats_segments()))
+        if "vol" in parts and self.vol is not None:
+            lvl, muted = self.vol
+            p.setPen(dim if muted else txt)
+            p.drawText(parts["vol"], Qt.AlignLeft | Qt.AlignVCenter, "Ses kapalı" if muted else f"Ses {lvl}%")
+        if "bat" in parts and self.bat is not None:
+            pct, charging = self.bat
+            p.setPen(QColor(230, 70, 70) if (pct <= 15 and not charging) else txt)
+            p.drawText(parts["bat"], Qt.AlignLeft | Qt.AlignVCenter,
+                       f"Pil {pct}%" + (" ⚡" if charging else ""))
+        if "clock" in parts:
+            r = parts["clock"]
+            half = r.height() / 2
+            p.setFont(self.tfont)
+            p.setPen(fg)
+            p.drawText(QRectF(r.left(), r.top(), r.width(), half + 1), Qt.AlignRight | Qt.AlignVCenter,
+                       self.clock_time)
+            p.setFont(self.sfont)
+            p.setPen(dim)
+            p.drawText(QRectF(r.left(), r.top() + half - 1, r.width(), half + 1),
+                       Qt.AlignRight | Qt.AlignVCenter, self.clock_date)
+        p.setFont(self.font())
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        base, dark = self.colors()
+        fg = QColor(255, 255, 255) if dark else QColor(32, 32, 32)
+
+        if self.tab_mode:   # otomatik gizleme: ekran kenarında küçük "peek" sekmesi
+            tab = QColor(fg)
+            tab.setAlpha(170)
+            p.setPen(Qt.NoPen)
+            p.setBrush(tab)
+            p.drawRoundedRect(QRectF(self.W / 2 - 40, self.H - TAB_H, 80, TAB_H + 4), 3, 3)
+            return
+
+        bar, rects = self.layout_rects()
+        col = QColor(base)
+        col.setAlpha(int(max(30, self.cfg["opacity"]) * 2.55))
+        p.setPen(QPen(QColor(255, 255, 255, 45) if dark else QColor(0, 0, 0, 40), 1))
+        p.setBrush(col)
+        rad = self.cfg["radius"]
+        p.drawRoundedRect(bar, rad, rad)
+
+        sep_col = QColor(fg)
+        sep_col.setAlpha(45)
+        if self.cells and self.info_w:               # ikon alanı | bilgi alanı ayırıcısı
+            p.setPen(QPen(sep_col, 1))
+            p.drawLine(QPointF(self.div_x, TOP + self.pad + 2), QPointF(self.div_x, TOP + self.pad + self.base - 2))
+        if not self.cells and not self.info_w:
+            p.setPen(QColor(fg.red(), fg.green(), fg.blue(), 170))
+            p.drawText(bar, Qt.AlignCenter, "Uygulama sürükle-bırak veya sağ tık ▸ ekle")
+
+        if 0 <= self.drop_idx < len(rects):          # bırakma hedefi vurgusu
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(fg.red(), fg.green(), fg.blue(), 60))
+            p.drawRoundedRect(rects[self.drop_idx].adjusted(-3, -3, 3, 3), 8, 8)
+
+        dot = QColor(fg)
+        dot.setAlpha(220)
+        for i, (c, r) in enumerate(zip(self.cells, rects)):
+            t = c["t"]
+            if t == "sep":
+                p.setPen(QPen(sep_col, 1))
+                p.drawLine(QPointF(r.center().x(), r.top() + 3), QPointF(r.center().x(), r.bottom() - 3))
+                continue
+            rr = r.translated(0, self.bounce_off(i))
+            hw = c.get("hw") or []
+            active = bool(hw) and self.fg_hwnd in hw
+            if active:                                # ön plandaki pencerenin ikonu
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(fg.red(), fg.green(), fg.blue(), 34))
+                p.drawRoundedRect(r.adjusted(-3, -2, 3, 2), 7, 7)
+            if self.drag_out and i == self.pressed:
+                p.setOpacity(0.35)
+            if t == "quick":
+                self.draw_quick(p, c["id"], rr.adjusted(2, 2, -2, -2), fg)
+            else:
+                pm = c["pix"]
+                p.drawPixmap(rr, pm, QRectF(pm.rect()))
+            p.setOpacity(1.0)
+            if hw:                                    # çalışıyor göstergesi
+                p.setPen(Qt.NoPen)
+                p.setBrush(dot)
+                cx, cy = r.center().x(), r.bottom() + 2.6
+                if active:
+                    p.drawRoundedRect(QRectF(cx - 5, cy - 1.2, 10, 2.4), 1.2, 1.2)
+                else:
+                    p.drawEllipse(QPointF(cx, cy), 1.5, 1.5)
+
+        self.draw_info(p, fg)
+
+        # alttaki etiket (ad / kaldırma uyarısı)
+        text, red = None, False
+        if self.dragged and self.drag_out:
+            text, red = "Kaldırmak için bırak", True
+        elif self.cfg["show_labels"] and not self.dragged and 0 <= self.hover < len(self.cells):
+            text = self.cells[self.hover].get("name")
+        if text:
+            w, h = p.fontMetrics().horizontalAdvance(text) + 18, 22
+            if red or not (0 <= self.hover < len(rects)):
+                cx = bar.center().x()
+            else:
+                cx = rects[self.hover].center().x()
+            x = min(max(cx - w / 2, 2), self.W - w - 2)
+            box = QRectF(x, bar.bottom() + 5, w, h)
+            p.setPen(QPen(QColor(0, 0, 0, 50), 1) if not dark else Qt.NoPen)
+            if red:
+                p.setBrush(QColor(200, 50, 50, 235))
+                tcol = QColor("white")
+            elif dark:
+                p.setBrush(QColor(25, 25, 25, 230))
+                tcol = QColor("white")
+            else:
+                p.setBrush(QColor(250, 250, 250, 238))
+                tcol = QColor(32, 32, 32)
+            p.drawRoundedRect(box, 8, 8)
+            p.setPen(tcol)
+            p.drawText(box, Qt.AlignCenter, text)
+
+    # ---------- fare ----------
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            b = self.info_button_at(e.position())
+            if b:
+                self.btn_press = b
+                self.pressed = -1
+                return
+            self.pressed = self.index_at(e.position())
+            self.press_x, self.press_y = e.position().x(), e.position().y()
+            self.dragged = False
+            self.drag_out = False
+
+    def mouseMoveEvent(self, e):
+        mx, my = e.position().x(), e.position().y()
+        self.mouse_x, self.mouse_y = mx, my
+
+        # sürükleyerek sıralama / dışarı sürükleyerek kaldırma (sadece sabitlenmiş öğeler)
+        if self.item_idx(self.pressed) >= 0 and (e.buttons() & Qt.LeftButton):
+            if not self.dragged and max(abs(mx - self.press_x), abs(my - self.press_y)) > 6:
+                self.dragged = True
+            if self.dragged:
+                bar, _ = self.layout_rects()
+                self.drag_out = my > bar.bottom() + 40
+                if not self.drag_out:
+                    cs = self.rest_centers()
+                    cand = [i for i in range(len(self.items))]
+                    tgt = min(cand, key=lambda i: abs(mx - cs[self.item_off + i][0]))
+                    cur = self.pressed - self.item_off
+                    if tgt != cur:
+                        self.move_item(cur, tgt)
+                        self.pressed = self.item_off + tgt
+
+        self.update_targets(mx, my)
+        idx = self.index_at(e.position())
+        if idx != self.hover:
+            self.hover = idx
+        self.update_balloon_hover(e.position())
+        self.update()
+
+    def move_item(self, a, b):
+        for lst in (self.items, self.ipix, self.iexe, self.item_hw):
+            lst.insert(b, lst.pop(a))
+        o = self.item_off
+        for lst in (self.cells, self.scales, self.targets):
+            lst.insert(o + b, lst.pop(o + a))
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.MiddleButton:               # orta tık: yeni örnek başlat
+            ip = self.item_idx(self.index_at(e.position()))
+            if ip >= 0:
+                self.launch_item(ip)
+            return
+        if e.button() != Qt.LeftButton:
+            return
+        if self.btn_press:
+            b, self.btn_press = self.btn_press, None
+            if self.info_button_at(e.position()) == b:
+                self.info_click(b)
+            return
+        ci, dragged, out = self.pressed, self.dragged, self.drag_out
+        self.pressed, self.dragged, self.drag_out = -1, False, False
+        if dragged:
+            ip = self.item_idx(ci)
+            if out and ip >= 0:
+                self.remove(ip)
+            else:
+                save_cfg(self.cfg)
+                self.update()
+        elif ci >= 0 and ci == self.index_at(e.position()):
+            self.activate(ci)
+
+    def info_click(self, name):
+        if name == "vol":
+            v = audio_state(toggle_mute=True)
+            if v is not None:
+                self.vol = v
+                self.update()
+            return
+        self.watcher.command(name)
+        if name == "play":                              # anında geri bildirim
+            info = dict(self.media_info)
+            info["playing"] = not info.get("playing")
+            self.media_info = info
+            self.watcher.info = info
+            self.update()
+
+    # ---------- açma / pencere geçişi ----------
+    def activate(self, ci):
+        if not 0 <= ci < len(self.cells):
+            return
+        c = self.cells[ci]
+        t = c["t"]
+        if t == "quick":
+            send_keys(QUICK_KEYS[c["id"]])
+            self.bounce(ci)
+        elif t == "gear":
+            QTimer.singleShot(0, self.open_settings)
+        elif t == "win":
+            self.focus_windows(c["hw"], ci)
+        elif t == "item":
+            ip = ci - self.item_off
+            path = self.items[ip]["path"]
+            if c["hw"] and not is_shell(path) and not os.path.isdir(path):
+                self.focus_windows(c["hw"], ci)         # zaten açıksa ona geç
+            else:
+                self.launch_item(ip)
+
+    def launch_item(self, ip):
+        path = self.items[ip]["path"]
+        ci = self.item_off + ip
+        try:
+            if is_shell(path):
+                open_shell(path)
+            elif os.path.isdir(path):
+                self.show_folder_menu(ci)
+                return
+            else:
+                os.startfile(path)
+        except Exception as ex:
+            QMessageBox.warning(None, APP, f"Açılamadı:\n{path}\n\n{ex}")
+            return
+        self.bounce(ci)
+
+    def cell_menu_pos(self, ci):
+        bar, rects = self.layout_rects()
+        return self.mapToGlobal(QPoint(int(rects[ci].left()), int(bar.bottom()) + 2))
+
+    def focus_windows(self, hwnds, ci):
+        hwnds = [h for h in hwnds]
+        if not hwnds:
+            return
+        if len(hwnds) == 1:
+            activate_window(hwnds[0])
+            return
+        m = QMenu()
+        fm = QFontMetrics(m.font())
+        for h in hwnds:
+            title = fm.elidedText(self.win_titles.get(h, "Pencere"), Qt.ElideRight, 360).replace("&", "&&")
+            m.addAction(title, lambda checked=False, hh=h: activate_window(hh))
+        self.menu_open = True
+        m.exec(self.cell_menu_pos(ci))
+        self.menu_open = False
+        self.after_menu()
+
+    def show_folder_menu(self, ci):
+        ip = self.item_idx(ci)
+        if ip < 0:
+            return
+        m = QMenu()
+        fill_folder_menu(m, self.items[ip]["path"])
+        self.menu_open = True
+        m.exec(self.cell_menu_pos(ci))
+        self.menu_open = False
+        self.after_menu()
+
+    # ---------- sağ tık ----------
+    def contextMenuEvent(self, e):
+        ci = self.index_at(e.pos())
+        self.menu_open = True
+        try:
+            t = self.cells[ci]["t"] if ci >= 0 else None
+            if t == "item":
+                self.item_menu(ci - self.item_off, e.globalPos())
+            elif t == "win":
+                self.win_menu(ci, e.globalPos())
+            else:
+                self.bar_menu(e.globalPos())
+        finally:
+            self.menu_open = False
+            self.after_menu()
+
+    def item_menu(self, ip, gpos):
+        path = self.items[ip]["path"]
+        try:   # gerçek Windows kabuk menüsü (Özellikler, Gönder, Aç vb.)
+            res = shell_context_menu(int(self.winId()), path,
+                                     [(0x7001, "Dock'tan kaldır"), (0x7002, "Dock ayarları…")])
+        except Exception:
+            res = "fallback"
+        if res == 0x7001:
+            self.remove(ip)
+        elif res == 0x7002:
+            QTimer.singleShot(0, self.open_settings)
+        elif res == "fallback":   # kabuk menüsü açılamazsa basit menü
+            m = QMenu()
+            m.addAction("Aç", lambda: self.launch_item(ip))
+            m.addAction("Özellikler", lambda: self._properties(path))
+            m.addSeparator()
+            m.addAction("Dock'tan kaldır", lambda: self.remove(ip))
+            m.addAction("Dock ayarları…", self.open_settings)
+            m.exec(gpos)
+
+    def win_menu(self, ci, gpos):
+        c = self.cells[ci]
+        hw = list(c["hw"])
+        m = QMenu()
+        m.addAction("Küçült / geri yükle", lambda: [activate_window(h) for h in hw[:1]])
+        m.addAction("Pencereyi kapat" if len(hw) == 1 else "Tüm pencereleri kapat",
+                    lambda: [close_window(h) for h in hw])
+        if not c["key"].startswith("uwp:"):
+            m.addSeparator()
+            m.addAction("Dock'a sabitle",
+                        lambda: self.add_path(c["exe"], Path(c["exe"]).stem.capitalize()))
+        m.exec(gpos)
+
+    def _properties(self, path):
+        try:
+            os.startfile(path, "properties")
+        except Exception:
+            pass
+
+    def bar_menu(self, gpos):
+        m = QMenu()
+        m.addAction("Uygulama ekle…", self.pick_app)
+        m.addAction("Klasör ekle…", self.pick_folder)
+        sub = m.addMenu("Özel öğe ekle")
+        for name, path in specials():
+            sub.addAction(name, lambda checked=False, n=name, p=path: self.add_path(p, n))
+        m.addSeparator()
+        m.addAction("Ayarlar…", self.open_settings)
+        m.addAction("Çıkış", QApplication.quit)
+        m.exec(gpos)
+
+    # ---------- ekle / kaldır ----------
+    def add_path(self, path, name=None):
+        it = make_item(path, name)
+        if any(i["path"].lower() == it["path"].lower() for i in self.items):
+            return
+        self.items.append(it)
+        save_cfg(self.cfg)
+        self.reload()
+
+    def remove(self, ip):
+        del self.items[ip]
+        save_cfg(self.cfg)
+        self.reload()
+
+    def pick_app(self):
+        files, _ = QFileDialog.getOpenFileNames(
+            None, "Uygulama seç", "",
+            "Uygulamalar (*.exe *.lnk *.bat *.cmd);;Tüm dosyalar (*)")
+        for f in files:
+            self.add_path(f)
+
+    def pick_folder(self):
+        d = QFileDialog.getExistingDirectory(None, "Klasör seç")
+        if d:
+            self.add_path(d)
+
+    # ---------- sürükle-bırak (dışarıdan) ----------
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls():
+            self.hide_timer.stop()
+            if self.cfg["autohide"] and not self.shown:
+                self.slide(True)
+            e.acceptProposedAction()
+
+    def dragMoveEvent(self, e):
+        pos = e.position()
+        self.update_targets(pos.x(), pos.y())
+        ci = self.index_at(pos)
+        self.drop_idx = ci if self.item_idx(ci) >= 0 else -1
+        self.hover = ci
+        e.acceptProposedAction()
+        self.update()
+
+    def dragLeaveEvent(self, e):
+        self.drop_idx = -1
+        self.hover = -1
+        self.targets = [1.0] * len(self.scales)
+        self.timer.start()
+        if self.cfg["autohide"] and not self.underMouse():
+            self.hide_timer.start()
+
+    def dropEvent(self, e):
+        paths = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()]
+        ip = self.item_idx(self.index_at(e.position()))
+        self.drop_idx = -1
+        self.targets = [1.0] * len(self.scales)
+        self.timer.start()
+        e.acceptProposedAction()
+        if paths:   # sürükleyen programı bekletmemek için işlemi olay döngüsüne ertele
+            QTimer.singleShot(0, lambda: self.handle_drop(paths, ip))
+
+    def handle_drop(self, paths, ip):
+        try:
+            if ip >= 0:
+                target = self.items[ip]["path"]
+                if target == RECYCLE:                       # Geri Dönüşüm Kutusu'na at
+                    shfileop(FO_DELETE, paths, flags=0x40)  # FOF_ALLOWUNDO
+                elif is_shell(target):
+                    return
+                elif os.path.isdir(target):                 # klasöre taşı / kopyala
+                    self.drop_into_folder(paths, target)
+                else:                                       # uygulamayı bu dosyalarla aç
+                    run_with_files(target, paths)
+            else:                                           # boş alan: dock'a sabitle
+                for p in paths:
+                    self.add_path(p)
+        except Exception as ex:
+            QMessageBox.warning(None, APP, f"İşlem yapılamadı:\n{ex}")
+
+    def drop_into_folder(self, paths, dest):
+        nd = os.path.normcase(os.path.normpath(dest))
+        paths = [p for p in paths
+                 if os.path.normcase(os.path.normpath(os.path.dirname(os.path.normpath(p)))) != nd
+                 and os.path.normcase(os.path.normpath(p)) != nd]
+        if not paths:
+            return
+        drive = os.path.splitdrive(dest)[0].lower()
+        same_drive = all(os.path.splitdrive(p)[0].lower() == drive for p in paths)
+        shfileop(FO_MOVE if same_drive else FO_COPY, paths, dest)   # Explorer ile aynı davranış
+
+    # ---------- ayarlar ----------
+    def open_settings(self):
+        if self.settings_dlg is not None:
+            self.settings_dlg.raise_()
+            return
+        self.settings_dlg = SettingsDialog(self)
+        self.slide(True)
+        self.settings_dlg.exec()
+        self.settings_dlg = None
+        if self.cfg["autohide"] and not self.underMouse():
+            self.hide_timer.start()
+
+    def apply_settings(self):
+        save_cfg(self.cfg)
+        set_autostart(self.cfg["autostart"])
+        self.shown = True
+        self.tab_mode = False
+        self.reload()
+
+class MediaBalloon(QWidget):
+    M = 14
+
+    def __init__(self, dock):
+        super().__init__(dock, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
+                         | Qt.WindowDoesNotAcceptFocus)
+        self.dock = dock
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setMouseTracking(True)
+        self.setFixedSize(354, 152)
+        eff = QGraphicsDropShadowEffect(self)
+        eff.setBlurRadius(28)
+        eff.setOffset(0, 5)
+        eff.setColor(QColor(0, 0, 0, 140))
+        self.setGraphicsEffect(eff)
+        self.info = {"has": False}
+        self.pix = None
+        self.hover_btn = None
+        self.btn_press = None
+
+    def set_media(self, info, pix):
+        self.info = info
+        self.pix = pix
+        self.update()
+
+    def place(self, gpos):
+        g = QApplication.primaryScreen().geometry()
+        x = max(g.left(), min(gpos.x() - self.width() // 2, g.right() - self.width()))
+        y = max(g.top(), min(gpos.y(), g.bottom() - self.height()))
+        self.move(x, y)
+
+    def _rects(self):
+        M = self.M
+        cover = QRectF(M + 14, M + 14, 96, 96)
+        tx = cover.right() + 12
+        tw = self.width() - 2 * M - 14 - 96 - 12 - 14
+        title = QRectF(tx, M + 16, tw, 20)
+        artist = QRectF(tx, M + 38, tw, 16)
+        btns, bx, by = {}, tx, M + 14 + 96 - 30
+        for name in ("prev", "play", "next"):
+            btns[name] = QRectF(bx, by, 30, 30)
+            bx += 36
+        return cover, title, artist, btns
+
+    def _btn_at(self, pos):
+        for name, r in self._rects()[3].items():
+            if r.contains(pos):
+                return name
+        return None
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        base, dark = self.dock.colors()
+        fg = QColor(255, 255, 255) if dark else QColor(32, 32, 32)
+        dim = QColor(fg)
+        dim.setAlpha(150)
+        M = self.M
+        bg = QColor(base)
+        bg.setAlpha(242)
+        p.setPen(QPen(QColor(255, 255, 255, 45) if dark else QColor(0, 0, 0, 40), 1))
+        p.setBrush(bg)
+        p.drawRoundedRect(QRectF(M, M, self.width() - 2 * M, self.height() - 2 * M), 12, 12)
+        cover, title, artist, btns = self._rects()
+        if self.pix:
+            path = QPainterPath()
+            path.addRoundedRect(cover, 8, 8)
+            p.save()
+            p.setClipPath(path)
+            p.drawPixmap(cover, self.pix, QRectF(self.pix.rect()))
+            p.restore()
+        else:
+            line = QColor(fg)
+            line.setAlpha(28)
+            p.setPen(Qt.NoPen)
+            p.setBrush(line)
+            p.drawRoundedRect(cover, 8, 8)
+            f = QFont(self.font())
+            f.setBold(True)
+            p.setFont(f)
+            p.setPen(dim)
+            p.drawText(cover, Qt.AlignCenter, "♪")
+        f = QFont(self.font())
+        f.setBold(True)
+        f.setPointSizeF(11)
+        p.setFont(f)
+        p.setPen(fg)
+        t = QFontMetrics(f).elidedText(self.info.get("title") or "—", Qt.ElideRight, int(title.width()))
+        p.drawText(title, Qt.AlignLeft | Qt.AlignVCenter, t)
+        f = QFont(self.font())
+        f.setPointSizeF(9.5)
+        p.setFont(f)
+        p.setPen(dim)
+        a = QFontMetrics(f).elidedText(self.info.get("artist") or "", Qt.ElideRight, int(artist.width()))
+        p.drawText(artist, Qt.AlignLeft | Qt.AlignVCenter, a)
+        for name, r in btns.items():
+            if name == self.hover_btn:
+                hc = QColor(fg)
+                hc.setAlpha(26)
+                p.setPen(Qt.NoPen)
+                p.setBrush(hc)
+                p.drawEllipse(r.center(), 15, 15)
+            kind = ("pause" if self.info.get("playing") else "play") if name == "play" else name
+            draw_media_btn(p, kind, r, fg)
+
+    def mouseMoveEvent(self, e):
+        b = self._btn_at(e.position())
+        if b != self.hover_btn:
+            self.hover_btn = b
+            self.update()
+        self.setCursor(Qt.PointingHandCursor if b else Qt.ArrowCursor)
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self.btn_press = self._btn_at(e.position())
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton and self.btn_press:
+            b, self.btn_press = self.btn_press, None
+            if self._btn_at(e.position()) == b:
+                self.dock.info_click(b)
+
+    def enterEvent(self, e):
+        self.dock.balloon_hide.stop()
+
+    def leaveEvent(self, e):
+        self.hover_btn = None
+        self.update()
+        self.dock.balloon_hide.start()
+
+# ======================================================================
+#  Ayarlar penceresi
+# ======================================================================
+NAV_GLYPHS = ["", "", "", "", ""]
+ROW_GLYPHS = {"up": ("", "↑"), "down": ("", "↓"), "del": ("", "✕")}
+
+_icon_family = None
+
+
+def icon_family():
+    global _icon_family
+    if _icon_family is None:
+        fams = QFontDatabase.families()
+        _icon_family = next((f for f in ("Segoe Fluent Icons", "Segoe MDL2 Assets")
+                             if f in fams), "")
+    return _icon_family
+
+
+def glyph_pix(ch, color, size=16):
+    pm = QPixmap(size, size)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    f = QFont(icon_family())
+    f.setPixelSize(size)
+    p.setFont(f)
+    p.setPen(QColor(color))
+    p.drawText(pm.rect(), Qt.AlignCenter, ch)
+    p.end()
+    return pm
+
+
+def _mix(a, b, t):
+    ca, cb = QColor(a), QColor(b)
+    return QColor(round(ca.red() + (cb.red() - ca.red()) * t),
+                  round(ca.green() + (cb.green() - ca.green()) * t),
+                  round(ca.blue() + (cb.blue() - ca.blue()) * t)).name()
+
+
+def fluent_palette(dark):
+    if dark:
+        P = dict(bg="#202020", nav="#1c1c1c", card="#2b2b2b", border="#3d3d3d", text="#ffffff",
+                 sub="#b8b8b8", accent="#4cc2ff", accent_hover="#6ccbff", accent_text="#000000",
+                 control="#333333", hover="#3c3c3c", sel="#404040", track="#6b6b6b")
+    else:
+        P = dict(bg="#f3f3f3", nav="#eeeeee", card="#ffffff", border="#e0e0e0", text="#1a1a1a",
+                 sub="#616161", accent="#0067c0", accent_hover="#1975c5", accent_text="#ffffff",
+                 control="#fdfdfd", hover="#f3f3f3", sel="#e6e6e6", track="#c8c8c8")
+    P["card_hover"] = _mix(P["card"], P["hover"], 0.6)
+    P["pill"] = _mix(P["nav"], P["accent"], 0.16)
+    P["pill_hover"] = _mix(P["nav"], P["accent"], 0.09)
+    return P
+
+
+def fluent_qss(P):
+    fam = icon_family()
+    icon_font = f"font-family: '{fam}';" if fam else ""
+    return f"""
+QDialog {{ background: {P['bg']}; }}
+QLabel {{ color: {P['text']}; font-family: 'Segoe UI Variable Text','Segoe UI'; font-size: 13px;
+         background: transparent; }}
+QLabel#title {{ font-size: 26px; font-weight: 600;
+               font-family: 'Segoe UI Variable Display','Segoe UI Semibold','Segoe UI'; }}
+QLabel#sub {{ color: {P['sub']}; font-size: 12px; }}
+QLabel#section {{ font-size: 14px; font-weight: 600; padding-top: 8px; }}
+QLabel#navhead {{ font-size: 15px; font-weight: 600; }}
+QWidget#navpanel {{ background: {P['nav']}; border-right: 1px solid {P['border']}; }}
+QWidget#navheadbox {{ background: {P['nav']}; }}
+QWidget#page {{ background: {P['bg']}; }}
+QWidget#ctlbox {{ background: transparent; }}
+QFrame#card {{ background: {P['card']}; border: none; border-radius: 8px; }}
+QFrame#card:hover {{ background: {P['card_hover']}; }}
+QWidget#row {{ background: transparent; border-radius: 6px; }}
+QWidget#row:hover {{ background: {P['hover']}; }}
+QListWidget#nav {{ background: transparent; border: none; padding: 4px 8px; outline: 0;
+                  font-size: 13px; }}
+QListWidget#nav::item {{ color: {P['text']}; padding: 9px 12px; border-radius: 6px; margin: 2px 0; }}
+QListWidget#nav::item:hover {{ background: {P['pill_hover']}; }}
+QListWidget#nav::item:selected {{ background: {P['pill']}; color: {P['text']}; }}
+QListWidget#itemlist {{ background: transparent; border: none; color: {P['text']}; outline: 0; }}
+QListWidget#itemlist::item {{ border-radius: 6px; }}
+QListWidget#itemlist::item:hover {{ background: {P['hover']}; }}
+QListWidget#itemlist::item:selected {{ background: {P['sel']}; }}
+QPushButton {{ background: {P['control']}; color: {P['text']}; border: 1px solid {P['border']};
+              border-radius: 5px; padding: 6px 16px; font-size: 13px; }}
+QPushButton:hover {{ background: {P['hover']}; }}
+QPushButton:pressed {{ background: {P['sel']}; }}
+QPushButton:disabled {{ color: {P['sub']}; }}
+QPushButton#accent {{ background: {P['accent']}; color: {P['accent_text']}; border: 1px solid {P['accent']}; }}
+QPushButton#accent:hover {{ background: {P['accent_hover']}; }}
+QPushButton#icon {{ background: transparent; border: none; border-radius: 6px; padding: 6px 9px;
+                   color: {P['sub']}; {icon_font} font-size: 14px; }}
+QPushButton#icon:hover {{ background: {P['sel']}; color: {P['text']}; }}
+QPushButton#icon:pressed {{ background: {P['track']}; }}
+QSlider::groove:horizontal {{ height: 4px; background: {P['track']}; border-radius: 2px; }}
+QSlider::sub-page:horizontal {{ background: {P['accent']}; border-radius: 2px; }}
+QSlider::handle:horizontal {{ background: {P['accent']}; width: 12px; height: 12px; margin: -6px 0;
+                             border-radius: 8px; border: 2px solid {P['card']}; }}
+QComboBox {{ background: {P['control']}; color: {P['text']}; border: 1px solid {P['border']};
+            border-radius: 5px; padding: 5px 12px; min-width: 210px; }}
+QComboBox:hover {{ background: {P['hover']}; }}
+QComboBox::drop-down {{ border: none; width: 24px; }}
+QComboBox QAbstractItemView {{ background: {P['card']}; color: {P['text']}; border: 1px solid {P['border']};
+                              selection-background-color: {P['sel']}; selection-color: {P['text']};
+                              outline: 0; padding: 4px; }}
+QLineEdit {{ background: {P['control']}; color: {P['text']}; border: 1px solid {P['border']};
+            border-bottom: 2px solid {P['border']}; border-radius: 5px; padding: 6px 10px;
+            min-width: 280px; selection-background-color: {P['accent']}; }}
+QLineEdit:focus {{ border-bottom: 2px solid {P['accent']}; }}
+QScrollArea {{ background: transparent; border: none; }}
+QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
+QScrollBar::handle:vertical {{ background: {P['track']}; border-radius: 3px; min-height: 30px; }}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
+QMenu {{ background: {P['card']}; color: {P['text']}; border: 1px solid {P['border']};
+        border-radius: 6px; padding: 4px; }}
+QMenu::item {{ padding: 6px 22px; border-radius: 4px; }}
+QMenu::item:selected {{ background: {P['sel']}; }}
+"""
+
+
+class Toggle(QAbstractButton):
+    """WinUI tarzı açma/kapama anahtarı."""
+
+    def __init__(self, checked, P):
+        super().__init__()
+        self.P = P
+        self.setCheckable(True)
+        self.setChecked(checked)
+        self.setFixedSize(44, 22)
+        self.setCursor(Qt.PointingHandCursor)
+        self._k = 1.0 if checked else 0.0
+        self._anim = QPropertyAnimation(self, b"knob", self)
+        self._anim.setDuration(120)
+        self.toggled.connect(self._go)
+
+    def _go(self, on):
+        self._anim.stop()
+        self._anim.setEndValue(1.0 if on else 0.0)
+        self._anim.start()
+
+    def _get(self):
+        return self._k
+
+    def _set(self, v):
+        self._k = v
+        self.update()
+
+    knob = Property(float, _get, _set)
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(1, 1, self.width() - 2, self.height() - 2)
+        acc = QColor(self.P["accent"])
+        if self._k > 0.5:
+            p.setPen(Qt.NoPen)
+            p.setBrush(acc)
+        else:
+            p.setPen(QPen(QColor(self.P["sub"]), 1))
+            p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
+        d = 12
+        x = 6 + self._k * (self.width() - 12 - d)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(self.P["accent_text"]) if self._k > 0.5 else QColor(self.P["sub"]))
+        p.drawEllipse(QRectF(x, (self.height() - d) / 2, d, d))
+
+
+class SettingsDialog(QDialog):
+    PAGES = ["Öğeler", "Görünüm", "Davranış", "Bilgi ve Medya", "Hakkında"]
+    THEMES = [("Otomatik (sistem temasını izle)", "auto"), ("Açık", "light"),
+              ("Koyu", "dark"), ("Özel renk", "custom")]
+    GEARS = [("Her zaman göster", "always"), ("Fareyle gelince göster", "hover"),
+             ("Gizle", "never")]
+
+    def __init__(self, dock):
+        super().__init__(None)
+        self.dock = dock
+        c = dock.cfg
+        self.dark = dock.colors()[1]
+        self.P = fluent_palette(self.dark)
+        self.setStyleSheet(fluent_qss(self.P))
+        self.setWindowTitle(f"{APP} Ayarlar")
+        self.resize(920, 660)
+        self.setMinimumSize(780, 540)
+        self.items = [dict(it) for it in dock.items]
+        self.color = c["color"]
+        self.fam = icon_family()
+
+        self._apply_timer = QTimer(self)
+        self._apply_timer.setSingleShot(True)
+        self._apply_timer.setInterval(120)
+        self._apply_timer.timeout.connect(self.apply)
+
+        root = QHBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        panel = QWidget()
+        panel.setObjectName("navpanel")
+        panel.setFixedWidth(230)
+        pv = QVBoxLayout(panel)
+        pv.setContentsMargins(0, 0, 0, 0)
+        pv.setSpacing(0)
+        head = QWidget()
+        head.setObjectName("navheadbox")
+        hv = QVBoxLayout(head)
+        hv.setContentsMargins(20, 18, 12, 10)
+        hv.setSpacing(2)
+        nh = QLabel(APP)
+        nh.setObjectName("navhead")
+        hv.addWidget(nh)
+        vs = QLabel(f"Sürüm {APP_VERSION}")
+        vs.setObjectName("sub")
+        hv.addWidget(vs)
+        pv.addWidget(head)
+        self.nav = QListWidget()
+        self.nav.setObjectName("nav")
+        for name, ch in zip(self.PAGES, NAV_GLYPHS):
+            it = QListWidgetItem(name)
+            if self.fam:
+                it.setIcon(QIcon(glyph_pix(ch, self.P["sub"])))
+            self.nav.addItem(it)
+        pv.addWidget(self.nav, 1)
+        root.addWidget(panel)
+
+        right = QVBoxLayout()
+        right.setContentsMargins(32, 24, 32, 18)
+        right.setSpacing(12)
+        self.title = QLabel()
+        self.title.setObjectName("title")
+        right.addWidget(self.title)
+        self.stack = QStackedWidget()
+        right.addWidget(self.stack, 1)
+        for pg in (self.page_items(), self.page_look(), self.page_behavior(),
+                   self.page_info(), self.page_about()):
+            self.stack.addWidget(self.scroll(pg))
+        root.addLayout(right, 1)
+
+        self.nav.currentRowChanged.connect(self.go)
+        self.nav.setCurrentRow(0)
+
+        for s in (self.s_size[1], self.s_scale[1], self.s_op[1], self.s_rad[1]):
+            s.valueChanged.connect(lambda _=0: self.schedule())
+        for cb in (self.cmb_theme, self.cmb_gear):
+            cb.currentIndexChanged.connect(lambda _=0: self.schedule())
+        for t in (self.t_labels, self.t_hide, self.t_reserve, self.t_quick, self.t_windows,
+                  self.t_start, self.t_media, self.t_vol, self.t_bat, self.t_clock,
+                  self.t_cpu, self.t_ram, self.t_temp, self.t_fan):
+            t.toggled.connect(lambda _=False: self.schedule())
+        self.ed_url.editingFinished.connect(self.schedule)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        try:   # Windows 10/11 koyu başlık çubuğu
+            import ctypes
+            v = ctypes.c_int(1 if self.dark else 0)
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                ctypes.c_void_p(int(self.winId())), 20, ctypes.byref(v), 4)
+        except Exception:
+            pass
+
+    def go(self, i):
+        self.stack.setCurrentIndex(i)
+        self.title.setText(self.PAGES[i])
+        if self.fam:
+            for r, ch in enumerate(NAV_GLYPHS):
+                col = self.P["accent"] if r == i else self.P["sub"]
+                self.nav.item(r).setIcon(QIcon(glyph_pix(ch, col)))
+
+    def schedule(self):
+        self._apply_timer.start()
+
+    # ---------- yapı taşları ----------
+    def scroll(self, w):
+        sa = QScrollArea()
+        sa.setWidgetResizable(True)
+        sa.setFrameShape(QFrame.NoFrame)
+        sa.setAlignment(Qt.AlignHCenter)
+        sa.setWidget(w)
+        sa.viewport().setAutoFillBackground(False)
+        return sa
+
+    def page(self):
+        w = QWidget()
+        w.setObjectName("page")
+        w.setMaximumWidth(880)
+        v = QVBoxLayout(w)
+        v.setContentsMargins(0, 0, 12, 0)
+        v.setSpacing(8)
+        return w, v
+
+    def card(self, title, desc=None, control=None):
+        f = QFrame()
+        f.setObjectName("card")
+        h = QHBoxLayout(f)
+        h.setContentsMargins(18, 14, 18, 14)
+        txt = QVBoxLayout()
+        txt.setSpacing(2)
+        txt.addWidget(QLabel(title))
+        if desc:
+            d = QLabel(desc)
+            d.setObjectName("sub")
+            d.setWordWrap(True)
+            txt.addWidget(d)
+        h.addLayout(txt, 1)
+        if control is not None:
+            h.addWidget(control, 0, Qt.AlignRight | Qt.AlignVCenter)
+        return f
+
+    def section(self, text):
+        lbl = QLabel(text)
+        lbl.setObjectName("section")
+        return lbl
+
+    def slider(self, lo, hi, val, suffix):
+        box = QWidget()
+        box.setObjectName("ctlbox")
+        h = QHBoxLayout(box)
+        h.setContentsMargins(0, 0, 0, 0)
+        s = QSlider(Qt.Horizontal)
+        s.setRange(lo, hi)
+        s.setValue(val)
+        s.setFixedWidth(220)
+        lbl = QLabel(f"{val}{suffix}")
+        lbl.setMinimumWidth(52)
+        lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        s.valueChanged.connect(lambda v: lbl.setText(f"{v}{suffix}"))
+        h.addWidget(s)
+        h.addWidget(lbl)
+        return box, s
+
+    def combo(self, options, current):
+        cb = QComboBox()
+        for t, v in options:
+            cb.addItem(t, v)
+        vals = [v for _, v in options]
+        cb.setCurrentIndex(vals.index(current) if current in vals else 0)
+        return cb
+
+    def icon_btn(self, key, tip, fn):
+        ch = ROW_GLYPHS[key][0] if self.fam else ROW_GLYPHS[key][1]
+        b = QPushButton(ch)
+        b.setObjectName("icon")
+        b.setToolTip(tip)
+        b.setCursor(Qt.PointingHandCursor)
+        b.clicked.connect(fn)
+        return b
+
+    # ---------- sayfalar ----------
+    def page_items(self):
+        w, v = self.page()
+        f = QFrame()
+        f.setObjectName("card")
+        fv = QVBoxLayout(f)
+        fv.setContentsMargins(18, 14, 18, 14)
+        fv.addWidget(QLabel("Dock'ta görünecek öğeler"))
+        d = QLabel("Uygulama, klasör ve kabuk öğeleri (Bu Bilgisayar, Denetim Masası…) ekleyebilirsin.")
+        d.setObjectName("sub")
+        d.setWordWrap(True)
+        fv.addWidget(d)
+        self.lst = QListWidget()
+        self.lst.setObjectName("itemlist")
+        self.lst.setMinimumHeight(300)
+        self.lst.setSpacing(2)
+        fv.addWidget(self.lst)
+        row = QHBoxLayout()
+        for text, fn in (("Uygulama…", self.add_file), ("Klasör…", self.add_folder)):
+            b = QPushButton(text)
+            b.clicked.connect(fn)
+            row.addWidget(b)
+        sp = QPushButton("Özel ▾")
+        sm = QMenu(sp)
+        for name, path in specials():
+            sm.addAction(name, lambda checked=False, n=name, p=path: self.add_item(p, n))
+        sp.setMenu(sm)
+        row.addWidget(sp)
+        row.addStretch()
+        fv.addLayout(row)
+        v.addWidget(f)
+        v.addStretch()
+        self.refresh()
+        return w
+
+    def page_look(self):
+        c = self.dock.cfg
+        w, v = self.page()
+        self.cmb_theme = self.combo(self.THEMES, c["theme"])
+        self.cmb_theme.currentIndexChanged.connect(self.theme_changed)
+        v.addWidget(self.card("Tema", "Otomatik seçeneği Windows'un açık/koyu modunu izler.",
+                              self.cmb_theme))
+        self.btn_color = QPushButton()
+        self.btn_color.clicked.connect(self.pick_color)
+        v.addWidget(self.card("Özel arka plan rengi", "Sadece 'Özel renk' temasında kullanılır.",
+                              self.btn_color))
+        self.paint_color()
+        self.theme_changed()
+        v.addWidget(self.section("Boyut ve görünüm"))
+        self.s_size = self.slider(24, 96, c["icon_size"], " px")
+        self.s_scale = self.slider(100, 400, int(c["max_scale"] * 100), " %")
+        self.s_op = self.slider(30, 100, c["opacity"], " %")
+        self.s_rad = self.slider(0, 32, c["radius"], " px")
+        v.addWidget(self.card("İkon boyutu", None, self.s_size[0]))
+        v.addWidget(self.card("Büyütme oranı", "Fare üstüne gelince ikonun ne kadar büyüyeceği.",
+                              self.s_scale[0]))
+        v.addWidget(self.card("Saydamlık", "Dock arka planının opaklığı.", self.s_op[0]))
+        v.addWidget(self.card("Köşe yuvarlaklığı", None, self.s_rad[0]))
+        self.t_labels = Toggle(c["show_labels"], self.P)
+        v.addWidget(self.card("Ad etiketleri", "Üzerine gelince uygulama adını göster.", self.t_labels))
+        v.addStretch()
+        return w
+
+    def page_behavior(self):
+        c = self.dock.cfg
+        w, v = self.page()
+        self.t_hide = Toggle(c["autohide"], self.P)
+        v.addWidget(self.card("Otomatik gizle",
+                              "Dock gizlenir, ekran kenarında küçük bir sekme kalır.", self.t_hide))
+        self.t_reserve = Toggle(c["reserve_space"], self.P)
+        v.addWidget(self.card("Ekranda yer ayır",
+                              "Üstte dock için alan ayrılır; büyütülmüş pencereler dock'un altından "
+                              "başlar. Otomatik gizle açıkken çalışmaz.", self.t_reserve))
+        self.t_quick = Toggle(c["show_quick"], self.P)
+        v.addWidget(self.card("Hızlı işlemler",
+                              "Başlat, Ara, Görev Görünümü ve Bildirimler düğmeleri.", self.t_quick))
+        self.t_windows = Toggle(c["show_windows"], self.P)
+        v.addWidget(self.card("Çalışan pencereler",
+                              "Sabitlenmemiş açık pencereler de dock'ta görünür.", self.t_windows))
+        self.cmb_gear = self.combo(self.GEARS, c["gear_mode"])
+        v.addWidget(self.card("Ayarlar (çark) düğmesi", "Dock üzerindeki ayarlar kısayolu.",
+                              self.cmb_gear))
+        self.t_start = Toggle(c["autostart"], self.P)
+        v.addWidget(self.card("Windows ile başlat", f"Oturum açınca {APP} otomatik çalışır.",
+                              self.t_start))
+        v.addStretch()
+        return w
+
+    def page_info(self):
+        c = self.dock.cfg
+        w, v = self.page()
+        v.addWidget(self.section("Dock'taki bilgi şeridi"))
+        self.t_media = Toggle(c["show_media"], self.P)
+        v.addWidget(self.card("Çalan medya",
+                              "Başlık, sanatçı, kapak ve önceki / oynat-duraklat / sonraki düğmeleri. "
+                              "Çalışması için 'winrt' paketleri kurulu olmalı.", self.t_media))
+        self.t_vol = Toggle(c["show_volume"], self.P)
+        v.addWidget(self.card("Ses düzeyi", "Tıklayınca sessize alır / açar.", self.t_vol))
+        self.t_bat = Toggle(c["show_battery"], self.P)
+        v.addWidget(self.card("Pil durumu", "Pil yoksa görünmez.", self.t_bat))
+        self.t_clock = Toggle(c["show_clock"], self.P)
+        v.addWidget(self.card("Saat ve tarih", None, self.t_clock))
+        self.t_cpu = Toggle(c["show_cpu"], self.P)
+        v.addWidget(self.card("İşlemci kullanımı", None, self.t_cpu))
+        self.t_ram = Toggle(c["show_ram"], self.P)
+        v.addWidget(self.card("Bellek (RAM) kullanımı", None, self.t_ram))
+        self.t_temp = Toggle(c["show_temp"], self.P)
+        v.addWidget(self.card("Sıcaklık", "Veri yoksa görünmez.", self.t_temp))
+        self.t_fan = Toggle(c["show_fan"], self.P)
+        v.addWidget(self.card("Fan hızı", "Veri yoksa görünmez.", self.t_fan))
+        v.addWidget(self.section("Sıcaklık ve fan kaynağı"))
+        self.ed_url = QLineEdit(c["sensor_url"])
+        v.addWidget(self.card(
+            "Sensör sunucusu adresi",
+            "Windows sıcaklık ve fan hızını uygulamalara doğrudan vermez. LibreHardwareMonitor'u "
+            "(yönetici olarak) çalıştırıp Options ▸ Remote Web Server'ı aç; adres genelde "
+            "http://localhost:8085/data.json olur.", self.ed_url))
+        v.addStretch()
+        return w
+
+    def page_about(self):
+        w, v = self.page()
+        lbl = QLabel(f"{APP}\nWindows için üst orta dock + görev çubuğu.\n\n"
+                     f"Ayarlar dosyası:\n{CFG_FILE}")
+        lbl.setObjectName("sub")
+        lbl.setWordWrap(True)
+        lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        v.addWidget(self.card("Hakkında"))
+        v.addWidget(lbl)
+        v.addStretch()
+        return w
+
+    # ---------- öğe listesi ----------
+    def refresh(self, sel=None):
+        self.lst.clear()
+        fm = QFontMetrics(self.font())
+        for i, it in enumerate(self.items):
+            item = QListWidgetItem()
+            item.setSizeHint(QSize(10, 50))
+            self.lst.addItem(item)
+            row = QWidget()
+            row.setObjectName("row")
+            h = QHBoxLayout(row)
+            h.setContentsMargins(8, 4, 6, 4)
+            h.setSpacing(10)
+            ic = QLabel()
+            ic.setFixedSize(28, 28)
+            ic.setPixmap(load_pix(it["path"]).scaled(28, 28, Qt.KeepAspectRatio,
+                                                    Qt.SmoothTransformation))
+            h.addWidget(ic)
+            tv = QVBoxLayout()
+            tv.setSpacing(1)
+            tv.addWidget(QLabel(it["name"]))
+            pl = QLabel(fm.elidedText(it["path"], Qt.ElideMiddle, 460))
+            pl.setObjectName("sub")
+            tv.addWidget(pl)
+            h.addLayout(tv, 1)
+            h.addWidget(self.icon_btn("up", "Yukarı taşı", lambda _=False, k=i: self.move_row(k, -1)))
+            h.addWidget(self.icon_btn("down", "Aşağı taşı", lambda _=False, k=i: self.move_row(k, 1)))
+            h.addWidget(self.icon_btn("del", "Kaldır", lambda _=False, k=i: self.rem_row(k)))
+            self.lst.setItemWidget(item, row)
+        if sel is not None and 0 <= sel < len(self.items):
+            self.lst.setCurrentRow(sel)
+
+    def add_item(self, path, name=None):
+        it = make_item(path, name)
+        if not any(i["path"].lower() == it["path"].lower() for i in self.items):
+            self.items.append(it)
+        self.refresh(len(self.items) - 1)
+        self.schedule()
+
+    def add_file(self):
+        files, _ = QFileDialog.getOpenFileNames(
+            self, "Uygulama seç", "", "Uygulamalar (*.exe *.lnk *.bat *.cmd);;Tüm dosyalar (*)")
+        for f in files:
+            self.add_item(f)
+
+    def add_folder(self):
+        d = QFileDialog.getExistingDirectory(self, "Klasör seç")
+        if d:
+            self.add_item(d)
+
+    def rem_row(self, i):
+        if 0 <= i < len(self.items):
+            del self.items[i]
+            self.refresh(min(i, len(self.items) - 1))
+            self.schedule()
+
+    def move_row(self, i, d):
+        n = i + d
+        if 0 <= i < len(self.items) and 0 <= n < len(self.items):
+            self.items[i], self.items[n] = self.items[n], self.items[i]
+            self.refresh(n)
+            self.schedule()
+
+    # ---------- tema / renk ----------
+    def theme_changed(self):
+        self.btn_color.setEnabled(self.cmb_theme.currentData() == "custom")
+
+    def paint_color(self):
+        fg = '#fff' if QColor(self.color).lightness() < 128 else '#000'
+        self.btn_color.setText(self.color)
+        self.btn_color.setStyleSheet(f"background:{self.color}; color:{fg};")
+
+    def pick_color(self):
+        c = QColorDialog.getColor(QColor(self.color), self, "Renk seç")
+        if c.isValid():
+            self.color = c.name()
+            self.paint_color()
+            self.schedule()
+
+    # ---------- anında uygula ----------
+    def apply(self):
+        """Değişiklikleri dock'a anında yansıtır (canlı önizleme)."""
+        c = self.dock.cfg
+        c["items"] = [dict(i) for i in self.items]
+        c["icon_size"] = self.s_size[1].value()
+        c["max_scale"] = self.s_scale[1].value() / 100
+        c["opacity"] = self.s_op[1].value()
+        c["radius"] = self.s_rad[1].value()
+        c["theme"] = self.cmb_theme.currentData()
+        c["color"] = self.color
+        c["gear_mode"] = self.cmb_gear.currentData()
+        c["show_labels"] = self.t_labels.isChecked()
+        c["autohide"] = self.t_hide.isChecked()
+        c["reserve_space"] = self.t_reserve.isChecked()
+        c["show_quick"] = self.t_quick.isChecked()
+        c["show_windows"] = self.t_windows.isChecked()
+        c["autostart"] = self.t_start.isChecked()
+        c["show_media"] = self.t_media.isChecked()
+        c["show_cpu"] = self.t_cpu.isChecked()
+        c["show_ram"] = self.t_ram.isChecked()
+        c["show_temp"] = self.t_temp.isChecked()
+        c["show_fan"] = self.t_fan.isChecked()
+        c["show_volume"] = self.t_vol.isChecked()
+        c["show_battery"] = self.t_bat.isChecked()
+        c["show_clock"] = self.t_clock.isChecked()
+        c["sensor_url"] = self.ed_url.text().strip() or DEFAULTS["sensor_url"]
+        self.dock.apply_settings()
+
+
+# ======================================================================
+def make_tray_icon():
+    pm = QPixmap(64, 64)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setBrush(QColor("#2d6cdf"))
+    p.setPen(Qt.NoPen)
+    p.drawRoundedRect(4, 4, 56, 56, 14, 14)
+    p.setBrush(QColor("white"))
+    for i in range(3):
+        p.drawRoundedRect(10 + i * 16, 22, 12, 12, 3, 3)
+    p.end()
+    return QIcon(pm)
+
+
+def main():
+    app = QApplication(sys.argv)
+    app.setQuitOnLastWindowClosed(False)
+    app.setApplicationName(APP)
+
+    had_legacy = migrate_legacy()
+    lock = QLockFile(os.path.join(tempfile.gettempdir(), APP.lower() + ".lock"))
+    lock.setStaleLockTime(0)
+    if not lock.tryLock(100):
+        sys.exit(0)  # zaten çalışıyor
+
+    cfg = load_cfg()
+    if had_legacy and not cfg["autostart"]:
+        cfg["autostart"] = True
+        save_cfg(cfg)
+    dock = Dock(cfg)
+    dock.show()
+    if cfg["autohide"]:
+        QTimer.singleShot(1500, lambda: dock.slide(False))
+
+    tray = QSystemTrayIcon(make_tray_icon(), app)
+    tray.setToolTip(APP)
+    menu = QMenu()
+    menu.addAction("Dock'u göster", lambda: dock.slide(True))
+    menu.addAction("Uygulama ekle…", dock.pick_app)
+    menu.addAction("Klasör ekle…", dock.pick_folder)
+    menu.addAction("Ayarlar…", dock.open_settings)
+    menu.addSeparator()
+    menu.addAction("Çıkış", app.quit)
+    tray.setContextMenu(menu)
+    tray.show()
+
+    code = app.exec()
+    dock.remove_appbar()
+    lock.unlock()
+    sys.exit(code)
+
+
+if __name__ == "__main__":
+    main()
