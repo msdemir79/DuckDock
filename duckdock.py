@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QApplication, QWidget, QMenu, QFileDialog, QDialo
                                QGraphicsDropShadowEffect)
 
 APP = "DuckDock"
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.0.2"
 LEGACY_APP = "TopDock"
 CFG_DIR = Path(os.environ.get("APPDATA", str(Path.home()))) / APP
 CFG_FILE = CFG_DIR / "settings.json"
@@ -2933,12 +2933,16 @@ class SettingsDialog(QDialog):
 
     def page_about(self):
         w, v = self.page()
+        ic = QLabel()
+        ic.setPixmap(app_icon().pixmap(72, 72))
+        ic.setAlignment(Qt.AlignCenter)
         lbl = QLabel(f"{APP}\nWindows için üst orta dock + görev çubuğu.\n\n"
                      f"Ayarlar dosyası:\n{CFG_FILE}")
         lbl.setObjectName("sub")
         lbl.setWordWrap(True)
         lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
         v.addWidget(self.card("Hakkında"))
+        v.addWidget(ic)
         v.addWidget(lbl)
         v.addStretch()
         return w
@@ -3053,25 +3057,16 @@ class SettingsDialog(QDialog):
 
 
 # ======================================================================
-def make_tray_icon():
-    pm = QPixmap(64, 64)
-    pm.fill(Qt.transparent)
-    p = QPainter(pm)
-    p.setRenderHint(QPainter.Antialiasing)
-    p.setBrush(QColor("#2d6cdf"))
-    p.setPen(Qt.NoPen)
-    p.drawRoundedRect(4, 4, 56, 56, 14, 14)
-    p.setBrush(QColor("white"))
-    for i in range(3):
-        p.drawRoundedRect(10 + i * 16, 22, 12, 12, 3, 3)
-    p.end()
-    return QIcon(pm)
+def app_icon():
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+    return QIcon(str(base / "assets" / "duckdock.ico"))
 
 
 def main():
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     app.setApplicationName(APP)
+    app.setWindowIcon(app_icon())
 
     had_legacy = migrate_legacy()
     lock = QLockFile(os.path.join(tempfile.gettempdir(), APP.lower() + ".lock"))
@@ -3088,7 +3083,7 @@ def main():
     if cfg["autohide"]:
         QTimer.singleShot(1500, lambda: dock.slide(False))
 
-    tray = QSystemTrayIcon(make_tray_icon(), app)
+    tray = QSystemTrayIcon(app_icon(), app)
     tray.setToolTip(APP)
     menu = QMenu()
     menu.addAction("Dock'u göster", lambda: dock.slide(True))

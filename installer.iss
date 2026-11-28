@@ -1,6 +1,6 @@
 [Setup]
 AppName=DuckDock
-AppVersion=1.0.1
+AppVersion=1.0.2
 DefaultDirName={autopf}\DuckDock
 DefaultGroupName=DuckDock
 OutputDir=Output
@@ -10,6 +10,7 @@ Compression=lzma2
 SolidCompression=yes
 DisableProgramGroupPage=yes
 UninstallDisplayName=DuckDock
+SetupIconFile=assets\duckdock.ico
 
 [Tasks]
 Name: "desktopicon"; Description: "Masaüstü kısayolu oluştur"; Flags: unchecked

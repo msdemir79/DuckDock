@@ -5,7 +5,7 @@ a = Analysis(
     ['duckdock.py'],
     pathex=[],
     binaries=[],
-    datas=[],
+    datas=[('assets/duckdock.ico', 'assets')],
     hiddenimports=['winrt.windows.media.control', 'winrt.windows.storage.streams', 'winrt.windows.foundation', 'winrt.windows.foundation.collections'],
     hookspath=[],
     hooksconfig={},
@@ -32,6 +32,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    icon='assets/duckdock.ico',
 )
 coll = COLLECT(
     exe,
