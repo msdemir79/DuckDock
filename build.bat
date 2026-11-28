@@ -11,7 +11,8 @@ py -m PyInstaller --noconfirm --clean --windowed --name DuckDock ^
   duckdock.py || goto :err
 
 echo [3/3] Setup olusturuluyor (Inno Setup yuklu ise)...
-set ISCC="%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe"
+set ISCC="%ProgramFiles%\Inno Setup 7\ISCC.exe"
+if not exist %ISCC% set ISCC="%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe"
 if exist %ISCC% (
   %ISCC% installer.iss && echo.&& echo TAMAM: Output\DuckDock-Setup.exe
 ) else (
