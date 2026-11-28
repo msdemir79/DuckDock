@@ -6,7 +6,7 @@ from PySide6.QtCore import (Qt, QTimer, QRectF, QPointF, QPropertyAnimation, QEa
                             QFileInfo, QLockFile, QSize, QPoint, QStandardPaths, Property,
                             QDateTime, QLocale)
 from PySide6.QtGui import (QPainter, QColor, QPixmap, QIcon, QPen, QFont, QFontMetrics,
-                           QPolygonF, QPainterPath, QFontDatabase)
+                           QPolygonF, QPainterPath, QFontDatabase, QImage, qGray)
 from PySide6.QtWidgets import (QApplication, QWidget, QMenu, QFileDialog, QDialog,
                                QVBoxLayout, QHBoxLayout, QListWidget, QPushButton,
                                QSlider, QLabel, QColorDialog, QComboBox, QAbstractButton,
@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QApplication, QWidget, QMenu, QFileDialog, QDialo
                                QGraphicsDropShadowEffect)
 
 APP = "DuckDock"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 LEGACY_APP = "TopDock"
 CFG_DIR = Path(os.environ.get("APPDATA", str(Path.home()))) / APP
 CFG_FILE = CFG_DIR / "settings.json"
@@ -844,6 +844,117 @@ def close_window(hwnd):
         pass
 
 
+def _screen_dpr():
+    return QApplication.primaryScreen().devicePixelRatio()
+
+
+def window_rect(hwnd):
+    try:
+        import ctypes
+
+        class R(ctypes.Structure):
+            _fields_ = [("l", ctypes.c_long), ("t", ctypes.c_long),
+                        ("r", ctypes.c_long), ("b", ctypes.c_long)]
+        r = R()
+        u.GetWindowRect.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        if not u.GetWindowRect(hwnd, ctypes.byref(r)):
+            return None
+        d = _screen_dpr()
+        return QRectF(r.l / d, r.t / d, (r.r - r.l) / d, (r.b - r.t) / d)
+    except Exception:
+        return None
+
+
+def normal_rect(hwnd):
+    """Küçültülmüş pencerenin geri yükleme hedefi (GetWindowPlacement)."""
+    try:
+        import ctypes
+
+        class WP(ctypes.Structure):
+            _fields_ = [("length", ctypes.c_uint), ("flags", ctypes.c_uint),
+                        ("showCmd", ctypes.c_uint),
+                        ("minx", ctypes.c_long), ("miny", ctypes.c_long),
+                        ("maxx", ctypes.c_long), ("maxy", ctypes.c_long),
+                        ("l", ctypes.c_long), ("t", ctypes.c_long),
+                        ("r", ctypes.c_long), ("b", ctypes.c_long)]
+        wp = WP()
+        wp.length = ctypes.sizeof(WP)
+        ctypes.windll.user32.GetWindowPlacement.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        if not ctypes.windll.user32.GetWindowPlacement(hwnd, ctypes.byref(wp)):
+            return None
+        d = _screen_dpr()
+        return QRectF(wp.l / d, wp.t / d, (wp.r - wp.l) / d, (wp.b - wp.t) / d)
+    except Exception:
+        return None
+
+
+def grab_window(hwnd):
+    """PrintWindow(PW_RENDERFULLCONTENT) ile pencere yakalama; başarısız/siyahsa None."""
+    try:
+        import ctypes
+        u, g = ctypes.windll.user32, ctypes.windll.gdi32
+
+        class R(ctypes.Structure):
+            _fields_ = [("l", ctypes.c_long), ("t", ctypes.c_long),
+                        ("r", ctypes.c_long), ("b", ctypes.c_long)]
+
+        class BMI(ctypes.Structure):
+            _fields_ = [("biSize", ctypes.c_uint32), ("biWidth", ctypes.c_long),
+                        ("biHeight", ctypes.c_long), ("biPlanes", ctypes.c_uint16),
+                        ("biBitCount", ctypes.c_uint16), ("biCompression", ctypes.c_uint32),
+                        ("biSizeImage", ctypes.c_uint32), ("biXPelsPerMeter", ctypes.c_long),
+                        ("biYPelsPerMeter", ctypes.c_long), ("biClrUsed", ctypes.c_uint32),
+                        ("biClrImportant", ctypes.c_uint32)]
+        r = R()
+        u.GetWindowRect.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        if not u.GetWindowRect(hwnd, ctypes.byref(r)):
+            return None
+        wd, ht = r.r - r.l, r.b - r.t
+        if not (0 < wd <= 6000 and 0 < ht <= 6000):
+            return None
+        # 64-bit handle'lar c_int ile kesilirse DC/Bitmap geçersiz olur
+        u.GetWindowDC.argtypes = [ctypes.c_void_p]
+        u.GetWindowDC.restype = ctypes.c_void_p
+        u.ReleaseDC.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        u.PrintWindow.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint]
+        g.CreateCompatibleDC.argtypes = [ctypes.c_void_p]
+        g.CreateCompatibleDC.restype = ctypes.c_void_p
+        g.CreateCompatibleBitmap.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
+        g.CreateCompatibleBitmap.restype = ctypes.c_void_p
+        g.SelectObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        g.SelectObject.restype = ctypes.c_void_p
+        g.DeleteObject.argtypes = [ctypes.c_void_p]
+        g.DeleteDC.argtypes = [ctypes.c_void_p]
+        g.GetDIBits.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint,
+                                ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint]
+        hdc = u.GetWindowDC(hwnd)
+        if not hdc:
+            return None
+        mdc = g.CreateCompatibleDC(hdc)
+        bmp = g.CreateCompatibleBitmap(hdc, wd, ht)
+        old = g.SelectObject(mdc, bmp)
+        ok = u.PrintWindow(hwnd, mdc, 2)
+        bmi = BMI()
+        bmi.biSize = ctypes.sizeof(BMI)
+        bmi.biWidth, bmi.biHeight = wd, -ht
+        bmi.biPlanes, bmi.biBitCount, bmi.biCompression = 1, 32, 0
+        buf = ctypes.create_string_buffer(wd * ht * 4)
+        lines = g.GetDIBits(mdc, bmp, 0, ht, buf, ctypes.byref(bmi), 0)
+        g.SelectObject(mdc, old)
+        g.DeleteObject(bmp)
+        g.DeleteDC(mdc)
+        u.ReleaseDC(hwnd, hdc)
+        if not ok or lines != ht:
+            return None
+        img = QImage(buf.raw, wd, ht, wd * 4, QImage.Format_ARGB32).convertToFormat(QImage.Format_RGB32)
+        pts = [(wd // 2, ht // 2), (wd // 4, ht // 4), (wd * 3 // 4, ht * 3 // 4)]
+        if all(qGray(img.pixel(x, y)) < 10 for x, y in pts):
+            return None
+        return img
+    except Exception:
+        return None
+
+
 def audio_state(toggle_mute=False):
     """Varsayılan çıkış aygıtı: (ses yüzdesi, sessiz mi) ya da None. Core Audio (COM, ctypes)."""
     import ctypes
@@ -1050,6 +1161,7 @@ class Dock(QWidget):
         self.poll_timer.start()
 
         self.balloon = None
+        self.fx_cache = {}
         self.balloon_show = QTimer(self)
         self.balloon_show.setSingleShot(True)
         self.balloon_show.setInterval(120)
@@ -1141,7 +1253,7 @@ class Dock(QWidget):
         self.sepw = 9
         self.div = 14
         self.iblock_gap = 14
-        self.amp = min(b * 0.3, TOP + self.pad - 1)
+        self.amp = b * 0.3
         self.compute_info_metrics()
 
     def compute_info_metrics(self):
@@ -1215,7 +1327,6 @@ class Dock(QWidget):
         sizes = [self.sepw if self.cells[i]["t"] == "sep" else self.base * self.scales[i]
                  for i in range(n)]
         icon_w = (sum(sizes) + self.gap * (n - 1)) if n else 0
-        big = max([s for i, s in enumerate(sizes) if self.cells[i]["t"] != "sep"] + [self.base])
         info = self.info_w
         if n and info:
             bar_w = icon_w + self.div + info + 2 * self.px
@@ -1225,11 +1336,12 @@ class Dock(QWidget):
             bar_w = info + 2 * self.px
         else:
             bar_w = 200.0
-        bar = QRectF((self.W - bar_w) / 2, TOP, bar_w, 2 * self.pad + big)
-        x, y, rects = bar.left() + self.px, TOP + self.pad, []
+        # zemin sabit yükseklik; büyüyen ikonlar barın altına taşar (macOS'un üst dock aynası)
+        bar = QRectF((self.W - bar_w) / 2, TOP, bar_w, 2 * self.pad + self.base)
+        x, rects = bar.left() + self.px, []
         for i in range(n):
             s = sizes[i]
-            rects.append(QRectF(x, y, s, self.base if self.cells[i]["t"] == "sep" else s))
+            rects.append(QRectF(x, TOP + self.pad, s, self.base if self.cells[i]["t"] == "sep" else s))
             x += s + self.gap
         self.info_x = (bar.left() + self.px + icon_w + self.div) if n else bar.left() + self.px
         self.div_x = bar.left() + self.px + icon_w + self.div / 2
@@ -1587,7 +1699,7 @@ class Dock(QWidget):
         t = (time.monotonic() - self.bounce_start) / 0.7
         if t >= 1:
             return 0.0
-        return -self.amp * abs(math.sin(math.pi * 2 * t)) * (1 - t)
+        return self.amp * abs(math.sin(math.pi * 2 * t)) * (1 - t)
 
     # ---------- çizim ----------
     def draw_quick(self, p, kind, r, fg):
@@ -1746,7 +1858,7 @@ class Dock(QWidget):
             if hw:                                    # çalışıyor göstergesi
                 p.setPen(Qt.NoPen)
                 p.setBrush(dot)
-                cx, cy = r.center().x(), r.bottom() + 2.6
+                cx, cy = r.center().x(), TOP + self.pad - 3.2
                 if active:
                     p.drawRoundedRect(QRectF(cx - 5, cy - 1.2, 10, 2.4), 1.2, 1.2)
                 else:
@@ -1767,7 +1879,8 @@ class Dock(QWidget):
             else:
                 cx = rects[self.hover].center().x()
             x = min(max(cx - w / 2, 2), self.W - w - 2)
-            box = QRectF(x, bar.bottom() + 5, w, h)
+            below = rects[self.hover].bottom() if (0 <= self.hover < len(rects)) else bar.bottom()
+            box = QRectF(x, below + 5, w, h)
             p.setPen(QPen(QColor(0, 0, 0, 50), 1) if not dark else Qt.NoPen)
             if red:
                 p.setBrush(QColor(200, 50, 50, 235))
@@ -1908,24 +2021,70 @@ class Dock(QWidget):
 
     def cell_menu_pos(self, ci):
         bar, rects = self.layout_rects()
-        return self.mapToGlobal(QPoint(int(rects[ci].left()), int(bar.bottom()) + 2))
+        below = max(bar.bottom(), rects[ci].bottom())
+        return self.mapToGlobal(QPoint(int(rects[ci].left()), int(below) + 2))
 
     def focus_windows(self, hwnds, ci):
         hwnds = [h for h in hwnds]
         if not hwnds:
             return
         if len(hwnds) == 1:
-            activate_window(hwnds[0])
+            self.dispatch_window(hwnds[0], ci)
             return
         m = QMenu()
         fm = QFontMetrics(m.font())
         for h in hwnds:
             title = fm.elidedText(self.win_titles.get(h, "Pencere"), Qt.ElideRight, 360).replace("&", "&&")
-            m.addAction(title, lambda checked=False, hh=h: activate_window(hh))
+            m.addAction(title, lambda checked=False, hh=h: self.dispatch_window(hh, ci))
         self.menu_open = True
         m.exec(self.cell_menu_pos(ci))
         self.menu_open = False
         self.after_menu()
+
+    def dispatch_window(self, hwnd, ci):
+        u = winapi().u
+        if hwnd == u.GetForegroundWindow() and not u.IsIconic(hwnd):
+            self.fx_minimize(hwnd, ci)
+        elif u.IsIconic(hwnd):
+            self.fx_restore(hwnd, ci)
+        else:
+            activate_window(hwnd)
+
+    def _icon_grect(self, ci):
+        _, rects = self.layout_rects()
+        r = rects[ci]
+        tl = self.mapToGlobal(QPoint(int(r.left()), int(r.top())))
+        return QRectF(tl.x(), tl.y(), r.width(), r.height())
+
+    def fx_minimize(self, hwnd, ci):
+        pm, wr = grab_window(hwnd), window_rect(hwnd)
+        if pm is not None and wr is not None:
+            self.fx_cache[hwnd] = pm
+            Ghost(pm, wr, self._icon_grect(ci), False)
+        else:
+            self.bounce(ci)
+        winapi().u.ShowWindow(hwnd, 6)                   # SW_MINIMIZE
+
+    def fx_close(self, hwnds, ci):
+        hwnds = list(hwnds)
+        if not hwnds:
+            return
+        pm, wr = grab_window(hwnds[0]), window_rect(hwnds[0])
+        if pm is not None and wr is not None:
+            Ghost(pm, wr, self._icon_grect(ci), False)
+        for h in hwnds:
+            self.fx_cache.pop(h, None)
+            close_window(h)
+
+    def fx_restore(self, hwnd, ci):
+        pm, wr = self.fx_cache.get(hwnd), normal_rect(hwnd)
+        if pm is not None and wr is not None:
+            Ghost(pm, self._icon_grect(ci), wr, True,
+                  mid=lambda: activate_window(hwnd),
+                  done=lambda: self.fx_cache.pop(hwnd, None))
+        else:
+            activate_window(hwnd)
+            self.bounce(ci)
 
     def show_folder_menu(self, ci):
         ip = self.item_idx(ci)
@@ -1978,9 +2137,9 @@ class Dock(QWidget):
         c = self.cells[ci]
         hw = list(c["hw"])
         m = QMenu()
-        m.addAction("Küçült / geri yükle", lambda: [activate_window(h) for h in hw[:1]])
+        m.addAction("Küçült / geri yükle", lambda: [self.dispatch_window(h, ci) for h in hw[:1]])
         m.addAction("Pencereyi kapat" if len(hw) == 1 else "Tüm pencereleri kapat",
-                    lambda: [close_window(h) for h in hw])
+                    lambda: self.fx_close(hw, ci))
         if not c["key"].startswith("uwp:"):
             m.addSeparator()
             m.addAction("Dock'a sabitle",
@@ -2411,6 +2570,64 @@ class Toggle(QAbstractButton):
         p.setPen(Qt.NoPen)
         p.setBrush(QColor(self.P["accent_text"]) if self._k > 0.5 else QColor(self.P["sub"]))
         p.drawEllipse(QRectF(x, (self.height() - d) / 2, d, d))
+
+
+class Ghost(QWidget):
+    """Pencere görüntüsünü ikon↔pencere dikdörtgeni arasında ölçekleyip solduran efekt katmanı."""
+
+    _live = set()   # Python referansı yoksa GC animasyonu bitirmeden siler
+
+    def __init__(self, pm, src, dst, grow, mid=None, done=None):
+        super().__init__(None)
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
+                            | Qt.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.pm = QPixmap.fromImage(pm) if isinstance(pm, QImage) else pm
+        self.src, self.dst, self.grow = QRectF(src), QRectF(dst), grow
+        self.mid, self.done = mid, done
+        self._mid_done = False
+        self.t = 0.0
+        u = self.src.united(self.dst).toRect().adjusted(-8, -8, 8, 8)
+        self.setGeometry(u)
+        self.timer = QTimer(self)
+        self.timer.setInterval(16)
+        self.timer.timeout.connect(self._step)
+        Ghost._live.add(self)
+        self.timer.start()
+        self.show()
+
+    def _step(self):
+        self.t += 16 / 240.0
+        if self.mid and not self._mid_done and self.t >= 0.45:
+            self._mid_done = True
+            self.mid()
+        if self.t >= 1.0:
+            self.timer.stop()
+            self.hide()
+            Ghost._live.discard(self)
+            if self.done:
+                self.done()
+            self.deleteLater()
+            return
+        self.update()
+
+    def paintEvent(self, e):
+        k = min(1.0, self.t)
+        k = k * k * (3 - 2 * k)
+        a, b = self.src, self.dst
+        r = QRectF(a.left() + (b.left() - a.left()) * k,
+                   a.top() + (b.top() - a.top()) * k,
+                   a.width() + (b.width() - a.width()) * k,
+                   a.height() + (b.height() - a.height()) * k)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        p.setOpacity(1.0 - k)
+        loc = r.translated(-self.x(), -self.y())
+        path = QPainterPath()
+        path.addRoundedRect(loc, 10, 10)
+        p.setClipPath(path)
+        p.drawPixmap(loc, self.pm, QRectF(self.pm.rect()))
 
 
 class SettingsDialog(QDialog):
