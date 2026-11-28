@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QApplication, QWidget, QMenu, QFileDialog, QDialo
                                QGraphicsDropShadowEffect)
 
 APP = "DuckDock"
-APP_VERSION = "1.0.2"
+APP_VERSION = "1.0.3"
 LEGACY_APP = "TopDock"
 CFG_DIR = Path(os.environ.get("APPDATA", str(Path.home()))) / APP
 CFG_FILE = CFG_DIR / "settings.json"
@@ -197,6 +197,30 @@ def exe_of(path):
     if fi.isSymLink() and fi.symLinkTarget():
         path = fi.symLinkTarget()
     return os.path.normpath(path).lower()
+
+
+_GENERIC_DIRS = {"", "bin", "app", "apps", "program files", "program files (x86)",
+                 "windows", "system32", "users", "local", "roaming", "programdata",
+                 "appdata", "root", "common files"}
+
+
+def same_app(a, b):
+    """Launcher'lı kurulumlarda kısayol launcher.exe'yi, pencere sürüm klasöründeki gerçek
+    exe'yi gösterir (ör. ...\\Qoder\\Qoder Launcher\\... vs ...\\Programs\\Qoder\\.qoder-versions\\...\\qoder.exe);
+    bir yolun ürün klasörü adı diğerinin exe adıyla eşleşiyorsa aynı uygulama say."""
+    if not a or not b:
+        return False
+    if a == b or os.path.basename(a) == os.path.basename(b):
+        return True
+    return _product_hit(a, b) or _product_hit(b, a)
+
+
+def _product_hit(x, y):
+    stem = Path(y).stem
+    if len(stem) < 3 or stem in _GENERIC_DIRS:
+        return False
+    dirs = [p.lower() for p in Path(x).parts[3:-1]]   # sürücü + ilk iki seviye (vendor/kullanıcı) atlanır
+    return stem in dirs
 
 
 def open_shell(path):
@@ -629,12 +653,20 @@ class MediaWatcher:
         while not self._stop:
             if not self.paused:
                 try:
-                    s = self._pick_session()
+                    cands = self._ordered_sessions()
+                    s, props = None, None
+                    for c in cands:                  # ölü oturum props vermezse sıradakine geç
+                        try:
+                            props = await c.try_get_media_properties_async()
+                            s = c
+                            break
+                        except Exception:
+                            continue
                     if s is None:
-                        self.info = {"has": False}
-                        last_key, thumb = None, None
+                        if not cands:
+                            self.info = {"has": False}
+                            last_key, thumb = None, None
                     else:
-                        props = await s.try_get_media_properties_async()
                         playing = int(s.get_playback_info().playback_status) == 4   # PLAYING
                         key = (getattr(s, "session_id", ""), props.title, props.artist)
                         if key != last_key:
@@ -648,19 +680,27 @@ class MediaWatcher:
                     pass
             await asyncio.sleep(1.5)
 
-    def _pick_session(self):
-        """get_current_session ölü/eski oturuma yapışabiliyor; çalan oturumu tara, yoksa duraklatılmışı al."""
-        fallback = None
+    def _ordered_sessions(self):
+        """Çalan oturumlar önce, kendi içinde en son güncellenen önce (bayat PLAYING oturumları alta düşer)."""
+        out = []
         for s in self._mgr.get_sessions():
             try:
                 st = int(s.get_playback_info().playback_status)
             except Exception:
                 continue
-            if st == 4:                              # PLAYING
-                return s
-            if fallback is None and st == 5:         # PAUSED
-                fallback = s
-        return fallback
+            if st not in (4, 5):                     # PLAYING / PAUSED
+                continue
+            try:
+                ts = int(s.get_timeline_properties().last_updated_time.universal_time)
+            except Exception:
+                ts = 0
+            out.append((0 if st == 4 else 1, -ts, s))
+        out.sort(key=lambda t: (t[0], t[1]))
+        return [t[2] for t in out]
+
+    def _pick_session(self):
+        lst = self._ordered_sessions()
+        return lst[0] if lst else None
 
     async def _thumb(self, props):
         try:
@@ -819,16 +859,23 @@ def enum_windows():
     return out, (w.u.GetForegroundWindow() or 0)
 
 
+def show_window(hwnd, cmd):
+    """ShowWindow yönetici (yüksek integrity) pencerede UIPI'ye takılır; WM_SYSCOMMAND geçiyor."""
+    u = winapi().u
+    if not u.ShowWindow(hwnd, cmd):
+        u.PostMessageW(hwnd, 0x0112, {6: 0xF020, 9: 0xF120, 3: 0xF030}.get(cmd, 0), 0)
+
+
 def activate_window(hwnd):
     """Ön plandaysa küçült, değilse geri yükleyip öne getir (görev çubuğu davranışı)."""
     try:
         w = winapi()
         u = w.u
         if hwnd == u.GetForegroundWindow() and not u.IsIconic(hwnd):
-            u.ShowWindow(hwnd, 6)                        # SW_MINIMIZE
+            show_window(hwnd, 6)                     # SW_MINIMIZE
             return
         if u.IsIconic(hwnd):
-            u.ShowWindow(hwnd, 9)                        # SW_RESTORE
+            show_window(hwnd, 9)                     # SW_RESTORE
         if not u.SetForegroundWindow(hwnd):              # engellenirse Alt hilesi
             u.keybd_event(0x12, 0, 0, 0)
             u.keybd_event(0x12, 0, 2, 0)
@@ -839,7 +886,9 @@ def activate_window(hwnd):
 
 def close_window(hwnd):
     try:
-        winapi().u.PostMessageW(hwnd, 0x10, 0, 0)        # WM_CLOSE
+        u = winapi().u
+        if not u.PostMessageW(hwnd, 0x10, 0, 0):     # WM_CLOSE
+            u.PostMessageW(hwnd, 0x0112, 0xF060, 0)  # SC_CLOSE (UIPI fallback)
     except Exception:
         pass
 
@@ -1520,7 +1569,7 @@ class Dock(QWidget):
             titles[h] = w["title"]
             matched = False
             for i, ex in enumerate(self.iexe):
-                if ex and (ex == exe or os.path.basename(ex) == os.path.basename(exe)):
+                if same_app(ex, exe):
                     item_hw[i].append(h)
                     matched = True
                     break
@@ -2063,7 +2112,7 @@ class Dock(QWidget):
             Ghost(pm, wr, self._icon_grect(ci), False)
         else:
             self.bounce(ci)
-        winapi().u.ShowWindow(hwnd, 6)                   # SW_MINIMIZE
+        show_window(hwnd, 6)
 
     def fx_close(self, hwnds, ci):
         hwnds = list(hwnds)
