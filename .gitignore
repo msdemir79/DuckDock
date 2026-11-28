@@ -3,5 +3,5 @@ build/
 dist/
 Output/
 *.bak
-*_preview.png
+*preview*.png
 33333topdock.py
