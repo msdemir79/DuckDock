@@ -629,14 +629,14 @@ class MediaWatcher:
         while not self._stop:
             if not self.paused:
                 try:
-                    s = self._mgr.get_current_session()
+                    s = self._pick_session()
                     if s is None:
                         self.info = {"has": False}
-                        last_key = None
+                        last_key, thumb = None, None
                     else:
                         props = await s.try_get_media_properties_async()
                         playing = int(s.get_playback_info().playback_status) == 4   # PLAYING
-                        key = (props.title, props.artist)
+                        key = (getattr(s, "session_id", ""), props.title, props.artist)
                         if key != last_key:
                             last_key = key
                             thumb = await self._thumb(props)
@@ -647,6 +647,20 @@ class MediaWatcher:
                 except Exception:
                     pass
             await asyncio.sleep(1.5)
+
+    def _pick_session(self):
+        """get_current_session ölü/eski oturuma yapışabiliyor; çalan oturumu tara, yoksa duraklatılmışı al."""
+        fallback = None
+        for s in self._mgr.get_sessions():
+            try:
+                st = int(s.get_playback_info().playback_status)
+            except Exception:
+                continue
+            if st == 4:                              # PLAYING
+                return s
+            if fallback is None and st == 5:         # PAUSED
+                fallback = s
+        return fallback
 
     async def _thumb(self, props):
         try:
@@ -673,7 +687,7 @@ class MediaWatcher:
         import asyncio
 
         async def go():
-            s = mgr.get_current_session()
+            s = self._pick_session()
             if s is None:
                 return
             if name == "prev":
