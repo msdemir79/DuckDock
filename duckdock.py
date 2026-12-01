@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (QApplication, QWidget, QMenu, QFileDialog, QDialo
                                QGraphicsDropShadowEffect)
 
 APP = "DuckDock"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 LEGACY_APP = "TopDock"
 CFG_DIR = Path(os.environ.get("APPDATA", str(Path.home()))) / APP
 CFG_FILE = CFG_DIR / "settings.json"
@@ -1386,6 +1386,8 @@ class Dock(QWidget):
 
     def reload(self):
         """Sabitlenmiş öğeleri ve tüm yerleşimi baştan kurar."""
+        self.hide_balloon()
+        self.hide_panel()
         c = self.cfg
         self.ipix = [load_pix(it["path"]) for it in self.items]
         self.iexe = [exe_of(it["path"]) for it in self.items]
@@ -2607,7 +2609,6 @@ class Dock(QWidget):
     def apply_settings(self):
         save_cfg(self.cfg)
         set_autostart(self.cfg["autostart"])
-        self.hide_panel()
         self.shown = True
         self.tab_mode = False
         self.reload()
