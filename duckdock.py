@@ -1,10 +1,10 @@
 """DuckDock - Windows için üst orta dock + görev çubuğu. Hafif: sadece QtWidgets, boşta CPU ~%0."""
-import sys, os, json, math, tempfile, time, subprocess, re, threading, urllib.request
+import sys, os, json, math, tempfile, time, subprocess, re, threading, urllib.request, hashlib
 from pathlib import Path
 
 from PySide6.QtCore import (Qt, QTimer, QRectF, QPointF, QPropertyAnimation, QEasingCurve,
                             QFileInfo, QLockFile, QSize, QPoint, QStandardPaths, Property,
-                            QDateTime, QLocale, QUrl)
+                            QDateTime, QLocale, QUrl, QObject, Signal)
 from PySide6.QtGui import (QPainter, QColor, QPixmap, QIcon, QPen, QFont, QFontMetrics,
                            QPolygonF, QPainterPath, QFontDatabase, QImage, qGray,
                            QLinearGradient, QDesktopServices)
@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (QApplication, QWidget, QMenu, QFileDialog, QDialo
                                QGraphicsDropShadowEffect)
 
 APP = "DuckDock"
-APP_VERSION = "1.1.1"
+APP_VERSION = "1.2.0"
 LEGACY_APP = "TopDock"
 CFG_DIR = Path(os.environ.get("APPDATA", str(Path.home()))) / APP
 CFG_FILE = CFG_DIR / "settings.json"
@@ -69,6 +69,8 @@ DEFAULTS = {
     "show_battery": True,   # pil yoksa görünmez
     "show_clock": True,
     "sensor_url": "http://localhost:8085/data.json",
+    "update_check": True,   # açılışta + 24 saatte bir GitHub release denetimi
+    "update_auto": True,    # yeni sürümü indirip sessizce kur (uygulama yeniden başlar)
     "items": [],            # [{"path": ..., "name": ...}]
 }
 
@@ -3218,6 +3220,135 @@ class MediaPanel(QWidget):
         self.dock.panel_hide.start()
 
 # ======================================================================
+#  Güncelleme denetimi / otomatik güncelleme (GitHub releases)
+# ======================================================================
+UPDATE_REPO = "msdemir79/DuckDock"
+_NO_WINDOW = 0x08000000
+_DETACHED = 0x00000008
+
+
+def gh_token():
+    """GitHub token'ı Git Credential Manager'dan sessizce alınır; saklanmaz, loglanmaz."""
+    try:
+        p = subprocess.run(["git", "credential", "fill"],
+                           input="protocol=https\nhost=github.com\n\n",
+                           capture_output=True, text=True, timeout=20,
+                           creationflags=_NO_WINDOW)
+        for line in p.stdout.splitlines():
+            if line.startswith("password="):
+                return line[len("password="):].strip()
+    except Exception:
+        pass
+    return None
+
+
+def ver_tuple(s):
+    return tuple(int(x) for x in re.findall(r"\d+", s or "")[:4])
+
+
+def fetch_latest_release(token):
+    req = urllib.request.Request(
+        f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest",
+        headers={"Authorization": f"Bearer {token}",
+                 "Accept": "application/vnd.github+json",
+                 "User-Agent": f"{APP}-{APP_VERSION}"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def download_update(asset, token, dest, progress=None):
+    req = urllib.request.Request(
+        asset["url"],
+        headers={"Authorization": f"Bearer {token}",
+                 "Accept": "application/octet-stream",
+                 "User-Agent": f"{APP}-{APP_VERSION}"})
+    h = hashlib.sha256()
+    done, total = 0, int(asset.get("size") or 0)
+    with urllib.request.urlopen(req, timeout=180) as r, open(dest, "wb") as f:
+        while True:
+            chunk = r.read(262144)
+            if not chunk:
+                break
+            f.write(chunk)
+            h.update(chunk)
+            done += len(chunk)
+            if progress:
+                progress(done, total)
+    dig = asset.get("digest") or ""
+    if dig.startswith("sha256:") and h.hexdigest() != dig[7:]:
+        raise ValueError("İndirilen dosya doğrulanamadı (SHA-256 uyuşmuyor).")
+    if total and done != total:
+        raise ValueError("İndirme eksik tamamlandı.")
+    return dest
+
+
+def launch_installer(path):
+    """Uygulama kapandıktan sonra sessiz kurulum + yeniden başlatma (detached cmd)."""
+    exe = sys.executable if getattr(sys, "frozen", False) else ""
+    bat = os.path.join(tempfile.gettempdir(), "duckdock_update.bat")
+    lines = ["@echo off", "timeout /t 2 /nobreak >nul", f'"{path}" /SILENT /NORESTART']
+    if exe:
+        lines.append(f'start "" "{exe}"')
+    Path(bat).write_text("\r\n".join(lines) + "\r\n", encoding="mbcs")
+    subprocess.Popen(["cmd", "/c", bat], creationflags=_NO_WINDOW | _DETACHED)
+
+
+class UpdateChecker(QObject):
+    result = Signal(dict)
+    failed = Signal(str)
+    progress = Signal(int, int)
+    ready = Signal(str)
+
+    def __init__(self, cfg):
+        super().__init__()
+        self.cfg = cfg
+        self.busy = False
+        self.pending = None
+        self._tok = None
+
+    def check(self):
+        if self.busy:
+            return
+        self.busy = True
+        threading.Thread(target=self._check, daemon=True).start()
+
+    def _check(self):
+        try:
+            self._tok = gh_token()
+            if not self._tok:
+                self.failed.emit("noauth")
+                return
+            rel = fetch_latest_release(self._tok)
+            tag = rel.get("tag_name") or ""
+            asset = next((a for a in rel.get("assets", [])
+                          if (a.get("name") or "").endswith(".exe")), None)
+            self.result.emit({"tag": tag, "newer": ver_tuple(tag) > ver_tuple(APP_VERSION),
+                              "asset": asset, "notes": rel.get("body") or ""})
+        except Exception as ex:
+            self.failed.emit(str(ex))
+        finally:
+            self.busy = False
+
+    def download(self, rel):
+        if self.busy or not rel.get("asset"):
+            return
+        self.busy = True
+        self.pending = rel
+        threading.Thread(target=self._download, args=(rel,), daemon=True).start()
+
+    def _download(self, rel):
+        try:
+            dest = os.path.join(tempfile.gettempdir(), f"DuckDock-Setup-{rel['tag']}.exe")
+            download_update(rel["asset"], self._tok, dest,
+                            lambda d, t: self.progress.emit(d, t))
+            self.ready.emit(dest)
+        except Exception as ex:
+            self.failed.emit(str(ex))
+        finally:
+            self.busy = False
+
+
+# ======================================================================
 #  Ayarlar penceresi
 # ======================================================================
 NAV_GLYPHS = ["", "", "", "", ""]
@@ -3715,6 +3846,16 @@ class SettingsDialog(QDialog):
         self.t_start = Toggle(c["autostart"], self.P)
         v.addWidget(self.card("Windows ile başlat", f"Oturum açınca {APP} otomatik çalışır.",
                               self.t_start))
+        self.t_update = Toggle(c.get("update_check", True), self.P)
+        v.addWidget(self.card("Güncelleme denetimi",
+                              "Açılışta ve 24 saatte bir GitHub'daki son sürüm denetlenir. "
+                              "GitHub oturumu Git Credential Manager'dan sessizce alınır.",
+                              self.t_update))
+        self.t_update_auto = Toggle(c.get("update_auto", True), self.P)
+        v.addWidget(self.card("Otomatik güncelle",
+                              "Yeni sürüm bulununca indirilir, SHA-256 doğrulanır ve sessizce "
+                              "kurulur; DuckDock yeniden başlar. Kapalıyken tray menüsünden "
+                              "elle kurarsın.", self.t_update_auto))
         v.addStretch()
         return w
 
@@ -3727,7 +3868,7 @@ class SettingsDialog(QDialog):
                               "Başlık, sanatçı, kapak ve önceki / oynat-duraklat / sonraki düğmeleri. "
                               "Çalışması için 'winrt' paketleri kurulu olmalı.", self.t_media))
         self.t_vol = Toggle(c["show_volume"], self.P)
-        v.addWidget(self.card("Ses düzeyi", "Tıklayınca sessize alır / açar.", self.t_vol))
+        v.addWidget(self.card("Ses düzeyi", "Tıklayınca ses / aygıt / medya paneli açılır.", self.t_vol))
         self.t_bat = Toggle(c["show_battery"], self.P)
         v.addWidget(self.card("Pil durumu", "Pil yoksa görünmez.", self.t_bat))
         self.t_clock = Toggle(c["show_clock"], self.P)
@@ -3864,6 +4005,8 @@ class SettingsDialog(QDialog):
         c["show_quick"] = self.t_quick.isChecked()
         c["show_windows"] = self.t_windows.isChecked()
         c["autostart"] = self.t_start.isChecked()
+        c["update_check"] = self.t_update.isChecked()
+        c["update_auto"] = self.t_update_auto.isChecked()
         c["show_media"] = self.t_media.isChecked()
         c["show_cpu"] = self.t_cpu.isChecked()
         c["show_ram"] = self.t_ram.isChecked()
@@ -3910,10 +4053,86 @@ def main():
     menu.addAction("Uygulama ekle…", dock.pick_app)
     menu.addAction("Klasör ekle…", dock.pick_folder)
     menu.addAction("Ayarlar…", dock.open_settings)
+    act_install = menu.addAction("Yeni sürümü kur", lambda: start_install())
+    act_install.setVisible(False)
+    menu.addAction("Güncellemeleri denetle", lambda: manual_check())
     menu.addSeparator()
     menu.addAction("Çıkış", app.quit)
     tray.setContextMenu(menu)
     tray.show()
+
+    updater = UpdateChecker(cfg)
+    state = {"manual": False}
+
+    def manual_check():
+        state["manual"] = True
+        updater.check()
+
+    def start_install():
+        if updater.pending:
+            updater.download(updater.pending)
+
+    def on_result(res):
+        manual, state["manual"] = state["manual"], False
+        if res["newer"] and res["asset"]:
+            act_install.setText(f"Yeni sürümü kur ({res['tag']})")
+            act_install.setVisible(True)
+            if cfg["update_auto"]:
+                tray.showMessage(APP, f"{res['tag']} indiriliyor…",
+                                 QSystemTrayIcon.Information, 4000)
+                updater.download(res)
+            elif manual:
+                notes = (res["notes"] or "").strip()
+                if len(notes) > 700:
+                    notes = notes[:700] + "…"
+                b = QMessageBox.question(None, APP,
+                                         f"Yeni sürüm var: {res['tag']}\n\n{notes}\n\nİndirip kur?",
+                                         QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+                if b == QMessageBox.Yes:
+                    updater.download(res)
+            else:
+                tray.showMessage(APP, f"Yeni sürüm var: {res['tag']} — tray menüsünden kurabilirsin.",
+                                 QSystemTrayIcon.Information, 6000)
+        elif manual:
+            QMessageBox.information(None, APP, f"Güncelsiniz: sürüm {APP_VERSION}.")
+
+    def on_failed(msg):
+        manual, state["manual"] = state["manual"], False
+        if not manual:
+            return
+        if msg == "noauth":
+            QMessageBox.warning(None, APP, "GitHub oturumu bulunamadı.\n"
+                                "Git Credential Manager'da github.com girişi gerekli.")
+        else:
+            QMessageBox.warning(None, APP, f"Güncelleme denetlenemedi:\n{msg}")
+
+    def on_progress(d, t):
+        tray.setToolTip(f"{APP} — güncelleme indiriliyor %{int(d * 100 / max(1, t))}")
+
+    def on_ready(path):
+        tray.setToolTip(APP)
+        tag = updater.pending["tag"] if updater.pending else ""
+        tray.showMessage(APP, f"{tag} kuruluyor; DuckDock yeniden başlatılacak…",
+                         QSystemTrayIcon.Information, 5000)
+        QTimer.singleShot(1200, lambda: install_now(path))
+
+    def install_now(path):
+        launch_installer(path)
+        tray.hide()
+        dock.remove_appbar()
+        app.quit()
+
+    updater.result.connect(on_result)
+    updater.failed.connect(on_failed)
+    updater.progress.connect(on_progress)
+    updater.ready.connect(on_ready)
+
+    if cfg["update_check"]:
+        QTimer.singleShot(8000, lambda: cfg["update_check"] and updater.check())
+        daily = QTimer(app)
+        daily.setInterval(24 * 3600 * 1000)
+        daily.timeout.connect(lambda: cfg["update_check"] and updater.check())
+        daily.start()
 
     code = app.exec()
     dock.remove_appbar()
