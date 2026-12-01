@@ -4,9 +4,10 @@ from pathlib import Path
 
 from PySide6.QtCore import (Qt, QTimer, QRectF, QPointF, QPropertyAnimation, QEasingCurve,
                             QFileInfo, QLockFile, QSize, QPoint, QStandardPaths, Property,
-                            QDateTime, QLocale)
+                            QDateTime, QLocale, QUrl)
 from PySide6.QtGui import (QPainter, QColor, QPixmap, QIcon, QPen, QFont, QFontMetrics,
-                           QPolygonF, QPainterPath, QFontDatabase, QImage, qGray)
+                           QPolygonF, QPainterPath, QFontDatabase, QImage, qGray,
+                           QLinearGradient, QDesktopServices)
 from PySide6.QtWidgets import (QApplication, QWidget, QMenu, QFileDialog, QDialog,
                                QVBoxLayout, QHBoxLayout, QListWidget, QPushButton,
                                QSlider, QLabel, QColorDialog, QComboBox, QAbstractButton,
@@ -15,7 +16,7 @@ from PySide6.QtWidgets import (QApplication, QWidget, QMenu, QFileDialog, QDialo
                                QGraphicsDropShadowEffect)
 
 APP = "DuckDock"
-APP_VERSION = "1.0.3"
+APP_VERSION = "1.1.0"
 LEGACY_APP = "TopDock"
 CFG_DIR = Path(os.environ.get("APPDATA", str(Path.home()))) / APP
 CFG_FILE = CFG_DIR / "settings.json"
@@ -51,6 +52,7 @@ DEFAULTS = {
     "color": "#1e1e1e",     # sadece theme == "custom" iken kullanılır
     "radius": 18,
     "theme": "auto",        # auto | light | dark | custom
+    "dock_style": "tiles",  # tiles | classic
     "autohide": False,
     "autostart": False,
     "gear_mode": "always",  # always | hover | never
@@ -609,6 +611,7 @@ class MediaWatcher:
 
     def __init__(self):
         self.info = {"has": False}
+        self.sessions = []      # tüm oynatıcı oturumları (panel kartları)
         self.ok = None          # None: bilinmiyor, False: winrt paketi yok
         self.paused = False
         self._stop = False
@@ -616,6 +619,7 @@ class MediaWatcher:
         self._loop = None
         self._mgr = None
         self._ver = 0
+        self._thumb_cache = {}
 
     def start(self):
         self._stop = False
@@ -627,6 +631,7 @@ class MediaWatcher:
     def stop(self):
         self._stop = True
         self.info = {"has": False}
+        self.sessions = []
 
     def _run(self):
         try:
@@ -649,33 +654,46 @@ class MediaWatcher:
 
     async def _main(self, asyncio, Mgr):
         self._mgr = await Mgr.request_async()
-        last_key, thumb = None, None
+        last_key = None
         while not self._stop:
             if not self.paused:
                 try:
-                    cands = self._ordered_sessions()
-                    s, props = None, None
-                    for c in cands:                  # ölü oturum props vermezse sıradakine geç
+                    sessions = []
+                    for c in self._ordered_sessions()[:6]:
                         try:
                             props = await c.try_get_media_properties_async()
-                            s = c
-                            break
                         except Exception:
                             continue
-                    if s is None:
-                        if not cands:
-                            self.info = {"has": False}
-                            last_key, thumb = None, None
-                    else:
-                        playing = int(s.get_playback_info().playback_status) == 4   # PLAYING
-                        key = (getattr(s, "session_id", ""), props.title, props.artist)
-                        if key != last_key:
-                            last_key = key
+                        sid = getattr(c, "session_id", "") or ""
+                        try:
+                            playing = int(c.get_playback_info().playback_status) == 4
+                        except Exception:
+                            playing = False
+                        tkey = (sid, props.title, props.artist)
+                        thumb = self._thumb_cache.get(tkey)
+                        if thumb is None:
                             thumb = await self._thumb(props)
-                            self._ver += 1
-                        self.info = {"has": True, "title": props.title or "",
-                                     "artist": props.artist or "", "playing": playing,
-                                     "thumb": thumb, "ver": self._ver}
+                            if thumb is not None:
+                                self._thumb_cache[tkey] = thumb
+                        sessions.append({"sid": sid, "title": props.title or "",
+                                         "artist": props.artist or "", "playing": playing,
+                                         "thumb": thumb,
+                                         "app": getattr(c, "source_app_user_model_id", "") or ""})
+                    keep = {(s["sid"], s["title"], s["artist"]) for s in sessions}
+                    self._thumb_cache = {k: v for k, v in self._thumb_cache.items() if k in keep}
+                    key = tuple((s["sid"], s["title"], s["artist"], s["playing"],
+                                 bool(s["thumb"])) for s in sessions)
+                    if key != last_key:
+                        last_key = key
+                        self._ver += 1
+                    self.sessions = sessions
+                    if sessions:
+                        s0 = sessions[0]
+                        self.info = {"has": True, "title": s0["title"], "artist": s0["artist"],
+                                     "playing": s0["playing"], "thumb": s0["thumb"],
+                                     "sid": s0["sid"], "app": s0["app"], "ver": self._ver}
+                    else:
+                        self.info = {"has": False}
                 except Exception:
                     pass
             await asyncio.sleep(1.5)
@@ -698,10 +716,6 @@ class MediaWatcher:
         out.sort(key=lambda t: (t[0], t[1]))
         return [t[2] for t in out]
 
-    def _pick_session(self):
-        lst = self._ordered_sessions()
-        return lst[0] if lst else None
-
     async def _thumb(self, props):
         try:
             ref = props.thumbnail
@@ -720,14 +734,22 @@ class MediaWatcher:
         except Exception:
             return None
 
-    def command(self, name):
+    def command(self, name, sid=None):
         loop, mgr = self._loop, self._mgr
         if not loop or not mgr:
             return
         import asyncio
 
         async def go():
-            s = self._pick_session()
+            lst = self._ordered_sessions()
+            s = None
+            if sid:
+                for c in lst:
+                    if (getattr(c, "session_id", "") or "") == sid:
+                        s = c
+                        break
+            if s is None:
+                s = lst[0] if lst else None
             if s is None:
                 return
             if name == "prev":
@@ -1004,8 +1026,8 @@ def grab_window(hwnd):
         return None
 
 
-def audio_state(toggle_mute=False):
-    """Varsayılan çıkış aygıtı: (ses yüzdesi, sessiz mi) ya da None. Core Audio (COM, ctypes)."""
+def _ca():
+    """Core Audio COM yardımcıları: (ctypes, wintypes, PTR, ole32, guid, vcall)."""
     import ctypes
     from ctypes import wintypes
     PTR = ctypes.c_void_p
@@ -1018,6 +1040,10 @@ def audio_state(toggle_mute=False):
     ole32.CLSIDFromString.argtypes = [wintypes.LPCWSTR, PTR]
     ole32.CoCreateInstance.argtypes = [PTR, PTR, wintypes.DWORD, PTR, PTR]
     ole32.CoCreateInstance.restype = ctypes.c_long
+    ole32.CoTaskMemFree.argtypes = [PTR]
+    if not getattr(_ca, "_coinited", False):
+        ole32.CoInitializeEx(None, 2)
+        _ca._coinited = True
 
     def guid(s):
         g = GUID()
@@ -1029,38 +1055,134 @@ def audio_state(toggle_mute=False):
         fn = PTR.from_address(vt + idx * ctypes.sizeof(PTR)).value
         return ctypes.WINFUNCTYPE(ctypes.c_long, PTR, *argtypes)(fn)(obj, *args)
 
-    enum, dev, vol = PTR(), PTR(), PTR()
+    return ctypes, wintypes, PTR, ole32, guid, vcall
+
+
+def _ca_enum(guid, vcall, ole32, ctypes, PTR):
+    enum = PTR()
+    clsid = guid("{BCDE0395-E52F-467C-8E3D-C4579291692E}")    # MMDeviceEnumerator
+    iid = guid("{A95664D2-9614-4F35-A746-DE8DB63617E6}")
+    if ole32.CoCreateInstance(ctypes.byref(clsid), None, 23, ctypes.byref(iid),
+                              ctypes.byref(enum)) < 0:
+        return None
+    return enum
+
+
+def _ca_release(vcall, *objs):
+    for obj in objs:
+        try:
+            if obj.value:
+                vcall(obj.value, 2, [])
+        except Exception:
+            pass
+
+
+def audio_endpoints(flow=0):
+    """Aktif ses aygıtları: [{'id','name','default'}]; flow 0=çıkış 1=giriş."""
+    ctypes, wt, PTR, ole32, guid, vcall = _ca()
+    enum = coll = dev = store = defdev = None
+    out = []
     try:
-        clsid = guid("{BCDE0395-E52F-467C-8E3D-C4579291692E}")    # MMDeviceEnumerator
-        iid_enum = guid("{A95664D2-9614-4F35-A746-DE8DB63617E6}")
+        enum = _ca_enum(guid, vcall, ole32, ctypes, PTR)
+        if enum is None:
+            return out
+        defdev, defid = PTR(), PTR()
+        default_id = ""
+        if vcall(enum.value, 4, [wt.UINT, wt.UINT, PTR], flow, 1, ctypes.byref(defdev)) >= 0:
+            if vcall(defdev.value, 5, [PTR], ctypes.byref(defid)) >= 0 and defid.value:
+                default_id = wt.LPCWSTR(defid.value).value or ""
+                ctypes.windll.ole32.CoTaskMemFree(defid)
+        coll = PTR()
+        if vcall(enum.value, 3, [wt.UINT, wt.DWORD, PTR], flow, 1, ctypes.byref(coll)) < 0:
+            return out
+        n = wt.UINT()
+        vcall(coll.value, 3, [PTR], ctypes.byref(n))
+        pkey = guid("{a45c254e-df1c-4efd-8020-67d146a850e0}")   # PKEY_Device_FriendlyName
+        import struct
+        pk = ctypes.create_string_buffer(struct.pack("<IHH8sI", pkey.a, pkey.b, pkey.c,
+                                                     bytes(pkey.d), 14))
+        for i in range(n.value):
+            dev, store = PTR(), PTR()
+            if vcall(coll.value, 4, [wt.UINT, PTR], i, ctypes.byref(dev)) < 0:
+                continue
+            did, name = PTR(), ""
+            if vcall(dev.value, 5, [PTR], ctypes.byref(did)) >= 0 and did.value:
+                idstr = wt.LPCWSTR(did.value).value or ""
+                ctypes.windll.ole32.CoTaskMemFree(did)
+            else:
+                idstr = ""
+            if vcall(dev.value, 4, [wt.DWORD, PTR], 0, ctypes.byref(store)) >= 0:
+                var = ctypes.create_string_buffer(24)
+                if vcall(store.value, 5, [PTR, PTR], pk, var) >= 0:
+                    vt = struct.unpack_from("<H", var.raw, 0)[0]
+                    if vt == 31:                                   # VT_LPWSTR
+                        p = struct.unpack_from("<Q", var.raw, 8)[0]
+                        if p:
+                            name = wt.LPCWSTR(p).value or ""
+                            ctypes.windll.ole32.CoTaskMemFree(p)
+            out.append({"id": idstr, "name": name or idstr, "default": idstr == default_id})
+            _ca_release(vcall, store, dev)
+            store = dev = None
+        return out
+    except Exception:
+        return out
+    finally:
+        _ca_release(vcall, store, dev, coll, defdev, enum)
+
+
+def set_default_endpoint(dev_id, flow=0):
+    """Varsayılan ses aygıtını değiştirir (IPolicyConfig, tüm roller)."""
+    ctypes, wt, PTR, ole32, guid, vcall = _ca()
+    pol = PTR()
+    try:
+        clsid = guid("{870af99c-171d-4f9e-af0d-e63df40c2BC9}")    # CPolicyConfigClient
+        iid = guid("{f8679f50-850a-41cf-9c72-430f290290c8}")      # IPolicyConfig
+        if ole32.CoCreateInstance(ctypes.byref(clsid), None, 23, ctypes.byref(iid),
+                                  ctypes.byref(pol)) < 0:
+            return False
+        ok = True
+        for role in (0, 1, 2):
+            if vcall(pol.value, 13, [wt.LPCWSTR, wt.UINT], dev_id, role) < 0:
+                ok = False
+        return ok
+    except Exception:
+        return False
+    finally:
+        _ca_release(vcall, pol)
+
+
+def endpoint_volume(flow=0, set_pct=None, set_mute=None):
+    """Varsayılan aygıtın sesi: (yüzde, sessiz mi); set_pct/set_mute ile yazılır."""
+    ctypes, wt, PTR, ole32, guid, vcall = _ca()
+    enum = dev = vol = None
+    try:
+        enum = _ca_enum(guid, vcall, ole32, ctypes, PTR)
+        if enum is None:
+            return None
+        dev, vol = PTR(), PTR()
+        if vcall(enum.value, 4, [wt.UINT, wt.UINT, PTR], flow, 1, ctypes.byref(dev)) < 0:
+            return None
         iid_vol = guid("{5CDF2C82-841E-4546-9722-0CF74078229A}")  # IAudioEndpointVolume
-        if ole32.CoCreateInstance(ctypes.byref(clsid), None, 23, ctypes.byref(iid_enum),
-                                  ctypes.byref(enum)) < 0:
-            return None
-        # IMMDeviceEnumerator::GetDefaultAudioEndpoint(eRender, eMultimedia)
-        if vcall(enum.value, 4, [wintypes.UINT, wintypes.UINT, PTR], 0, 1, ctypes.byref(dev)) < 0:
-            return None
-        # IMMDevice::Activate
-        if vcall(dev.value, 3, [PTR, wintypes.DWORD, PTR, PTR],
+        if vcall(dev.value, 3, [PTR, wt.DWORD, PTR, PTR],
                  ctypes.byref(iid_vol), 23, None, ctypes.byref(vol)) < 0:
             return None
-        mute = wintypes.BOOL()
-        if toggle_mute:
-            vcall(vol.value, 15, [PTR], ctypes.byref(mute))                # GetMute
-            vcall(vol.value, 14, [wintypes.BOOL, PTR], 0 if mute.value else 1, None)   # SetMute
-        level = ctypes.c_float()
-        vcall(vol.value, 9, [PTR], ctypes.byref(level))                    # GetMasterVolumeLevelScalar
-        vcall(vol.value, 15, [PTR], ctypes.byref(mute))
+        if set_pct is not None:
+            vcall(vol.value, 7, [ctypes.c_float, PTR], max(0.0, min(1.0, set_pct / 100.0)), None)
+        if set_mute is not None:
+            vcall(vol.value, 14, [wt.BOOL, PTR], 1 if set_mute else 0, None)
+        level, mute = ctypes.c_float(), wt.BOOL()
+        vcall(vol.value, 9, [PTR], ctypes.byref(level))            # GetMasterVolumeLevelScalar
+        vcall(vol.value, 15, [PTR], ctypes.byref(mute))            # GetMute
         return round(level.value * 100), bool(mute.value)
     except Exception:
         return None
     finally:
-        for obj in (vol, dev, enum):
-            try:
-                if obj.value:
-                    vcall(obj.value, 2, [])                                # Release
-            except Exception:
-                pass
+        _ca_release(vcall, vol, dev, enum)
+
+
+def audio_state():
+    """Varsayılan çıkış aygıtı: (ses yüzdesi, sessiz mi) ya da None."""
+    return endpoint_volume(0)
 
 
 def battery_status():
@@ -1110,6 +1232,29 @@ def appbar_apply(hwnd, rect, enable):
         sh.SHAppBarMessage(3, ctypes.byref(abd))              # ABM_SETPOS
     except Exception:
         pass
+
+
+def art_colors(pm):
+    """Kapak görselinden gradyan için iki doygun renk (beyaz metin okunur kalsın diye koyu)."""
+    if pm is None or pm.isNull():
+        return QColor(64, 68, 88), QColor(30, 32, 44)
+    img = pm.toImage().scaled(8, 8, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+
+    def avg(x0, x1):
+        r = g = b = n = 0
+        for y in range(8):
+            for x in range(x0, x1):
+                c = img.pixelColor(x, y)
+                r += c.red()
+                g += c.green()
+                b += c.blue()
+                n += 1
+        return QColor(r // n, g // n, b // n)
+
+    def rich(c):
+        h, s, l, _ = c.getHsl()
+        return QColor.fromHsl(h, max(110, s), max(34, min(92, l)))
+    return rich(avg(0, 4)), rich(avg(4, 8))
 
 
 def draw_media_btn(p, kind, r, fg):
@@ -1220,6 +1365,12 @@ class Dock(QWidget):
         self.balloon_hide.setInterval(300)
         self.balloon_hide.timeout.connect(self.hide_balloon)
 
+        self.panel = None
+        self.panel_hide = QTimer(self)
+        self.panel_hide.setSingleShot(True)
+        self.panel_hide.setInterval(350)
+        self.panel_hide.timeout.connect(self.hide_panel)
+
         self.reload()
 
     # ---------- veri ----------
@@ -1313,7 +1464,12 @@ class Dock(QWidget):
         self.tfont.setBold(True)
         fm, fmb = QFontMetrics(self.sfont), QFontMetrics(self.tfont)
         self.art_s = int(self.base * 0.78)
-        self.media_w = self.art_s if (c["show_media"] and self.media_info.get("has")) else 0
+        has_media = c["show_media"] and self.media_info.get("has")
+        if has_media and c.get("dock_style", "tiles") == "tiles":
+            tw = max(96, min(150, fmb.horizontalAdvance(self.media_info.get("title") or "") + 6))
+            self.media_w = int(self.art_s + 8 + tw + 10)
+        else:
+            self.media_w = self.art_s if has_media else 0
         segs = []
         if c["show_cpu"]:
             segs.append("CPU 100%")
@@ -1430,11 +1586,30 @@ class Dock(QWidget):
             x += w + self.iblock_gap
         if "media" in parts:
             m = parts["media"]
-            parts["art"] = QRectF(m.left(), m.top() + (h - self.art_s) / 2, self.art_s, self.art_s)
+            if self.cfg.get("dock_style", "tiles") == "tiles":
+                a = self.art_s
+                parts["art"] = QRectF(m.left() + 4, m.top() + (h - a) / 2, a, a)
+                tx = m.left() + 4 + a + 7
+                tw = m.right() - 6 - tx
+                btn = min(18.0, h * 0.5)
+                bw = btn + 6
+                x0 = tx + max(0.0, (tw - 3 * bw) / 2)
+                for k, nm in enumerate(("prev", "play", "next")):
+                    parts["btn_" + nm] = QRectF(x0 + k * bw, m.bottom() - btn - 1, btn, btn)
+                parts["mtext"] = QRectF(tx, m.top() + 1, tw, h - btn - 3)
+            else:
+                parts["art"] = QRectF(m.left(), m.top() + (h - self.art_s) / 2, self.art_s, self.art_s)
         return parts
 
     def info_button_at(self, pos):
         parts = self.info_parts()
+        if self.cfg.get("dock_style", "tiles") == "tiles":
+            for nm in ("prev", "play", "next"):
+                r = parts.get("btn_" + nm)
+                if r and r.adjusted(-2, -2, 2, 2).contains(pos):
+                    return nm
+            if "media" in parts and parts["media"].contains(pos):
+                return "media"
         if "vol" in parts and parts["vol"].contains(pos):
             return "vol"
         return None
@@ -1443,6 +1618,8 @@ class Dock(QWidget):
         return self.info_parts().get("media")
 
     def update_balloon_hover(self, pos):
+        if self.cfg.get("dock_style", "tiles") != "classic":
+            return
         r = self.media_rect()
         if r and r.contains(pos):
             self.balloon_hide.stop()
@@ -1454,6 +1631,8 @@ class Dock(QWidget):
                 self.balloon_hide.start()
 
     def show_balloon(self):
+        if self.cfg.get("dock_style", "tiles") != "classic":
+            return
         if not self.media_info.get("has") or not self.isVisible():
             return
         r = self.media_rect()
@@ -1470,6 +1649,23 @@ class Dock(QWidget):
     def hide_balloon(self):
         if self.balloon is not None:
             self.balloon.hide()
+
+    def open_panel(self, anchor="vol"):
+        if not self.isVisible():
+            return
+        if self.panel is None:
+            self.panel = MediaPanel(self)
+        parts = self.info_parts()
+        r = parts.get("media") if anchor == "media" else parts.get("vol")
+        bar, _ = self.layout_rects()
+        ax = int(r.center().x()) if r else int(bar.center().x())
+        self.panel.open_at(self.mapToGlobal(QPoint(ax, int(bar.bottom()) + 6)))
+        self.balloon_show.stop()
+        self.hide_balloon()
+
+    def hide_panel(self):
+        if self.panel is not None:
+            self.panel.hide()
 
     # ---------- periyodik kontrol ----------
     def poll(self):
@@ -1544,6 +1740,8 @@ class Dock(QWidget):
                         self.balloon.set_media(info, self.media_pix)
                     else:
                         self.hide_balloon()
+                if self.panel and self.panel.isVisible():
+                    self.panel.set_sessions(self.watcher.sessions)
                 changed = True
         avail = (self.sens.temp is not None, self.sens.fan is not None,
                  self.vol is not None, self.bat is not None,
@@ -1624,10 +1822,13 @@ class Dock(QWidget):
         return base, base.lightness() < 128
 
     # ---------- konum / gizleme / alan ayırma ----------
+    def peek_h(self):
+        return 16 if self.cfg.get("dock_style", "tiles") == "tiles" else TAB_H
+
     def target_pos(self, show):
         g = QApplication.primaryScreen().geometry()
         x = g.x() + (g.width() - self.width()) // 2
-        y = g.y() if show else g.y() - (self.height() - TAB_H)
+        y = g.y() if show else g.y() - (self.height() - self.peek_h())
         return QPoint(x, y)
 
     def reposition(self):
@@ -1665,7 +1866,8 @@ class Dock(QWidget):
 
     def slide(self, show):
         if not show and (self.menu_open or self.settings_dlg is not None
-                         or (self.balloon is not None and self.balloon.isVisible())):
+                         or (self.balloon is not None and self.balloon.isVisible())
+                         or (self.panel is not None and self.panel.isVisible())):
             return
         self.shown = show
         if show:
@@ -1690,6 +1892,7 @@ class Dock(QWidget):
 
     def enterEvent(self, e):
         self.hide_timer.stop()
+        self.panel_hide.stop()
         if self.cfg["autohide"] and not self.shown:
             self.slide(True)
         if self.cfg["gear_mode"] == "hover":
@@ -1699,6 +1902,8 @@ class Dock(QWidget):
         self.balloon_show.stop()
         if self.balloon and self.balloon.isVisible():
             self.balloon_hide.start()
+        if self.panel and self.panel.isVisible() and not self.panel.underMouse():
+            self.panel_hide.start()
         self.mouse_x = self.mouse_y = None
         self.hover = -1
         self.targets = [1.0] * len(self.scales)
@@ -1804,7 +2009,50 @@ class Dock(QWidget):
 
         if "media" in parts:
             art = parts["art"]
-            if self.media_pix:
+            if self.cfg.get("dock_style", "tiles") == "tiles":
+                m = parts["media"]
+                c1, c2 = art_colors(self.media_pix)
+                grad = QLinearGradient(m.topLeft(), m.topRight())
+                grad.setColorAt(0, c1)
+                grad.setColorAt(1, c2)
+                p.setPen(QPen(QColor(255, 255, 255, 42), 1))
+                p.setBrush(grad)
+                p.drawRoundedRect(m, 7, 7)
+                if self.media_pix:
+                    ap = QPainterPath()
+                    ap.addRoundedRect(art, 4, 4)
+                    p.save()
+                    p.setClipPath(ap)
+                    p.drawPixmap(art, self.media_pix, QRectF(self.media_pix.rect()))
+                    p.restore()
+                else:
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(QColor(255, 255, 255, 36))
+                    p.drawRoundedRect(art, 4, 4)
+                    p.setPen(QColor(255, 255, 255, 200))
+                    p.setFont(self.tfont)
+                    p.drawText(art, Qt.AlignCenter, "♪")
+                mt = parts["mtext"]
+                fmb = QFontMetrics(self.tfont)
+                title = fmb.elidedText(self.media_info.get("title") or "", Qt.ElideRight, int(mt.width()))
+                p.setFont(self.tfont)
+                p.setPen(QColor(255, 255, 255))
+                if mt.height() >= 24:
+                    p.drawText(QRectF(mt.left(), mt.top(), mt.width(), mt.height() / 2 + 1),
+                               Qt.AlignLeft | Qt.AlignVCenter, title)
+                    fms = QFontMetrics(self.sfont)
+                    artist = fms.elidedText(self.media_info.get("artist") or "", Qt.ElideRight, int(mt.width()))
+                    p.setFont(self.sfont)
+                    p.setPen(QColor(255, 255, 255, 175))
+                    p.drawText(QRectF(mt.left(), mt.top() + mt.height() / 2 - 1, mt.width(), mt.height() / 2 + 1),
+                               Qt.AlignLeft | Qt.AlignVCenter, artist)
+                else:
+                    p.drawText(mt, Qt.AlignLeft | Qt.AlignVCenter, title)
+                for nm in ("prev", "play", "next"):
+                    kind = ("pause" if self.media_info.get("playing") else "play") if nm == "play" else nm
+                    draw_media_btn(p, kind, parts["btn_" + nm],
+                                   QColor(255, 255, 255, 255 if self.btn_press == nm else 225))
+            elif self.media_pix:
                 path = QPainterPath()
                 path.addRoundedRect(art, 4, 4)
                 p.save()
@@ -1851,12 +2099,31 @@ class Dock(QWidget):
         base, dark = self.colors()
         fg = QColor(255, 255, 255) if dark else QColor(32, 32, 32)
 
-        if self.tab_mode:   # otomatik gizleme: ekran kenarında küçük "peek" sekmesi
-            tab = QColor(fg)
-            tab.setAlpha(170)
+        if self.tab_mode:   # otomatik gizleme: ekran kenarında çalışan uygulama noktaları
+            ph = self.peek_h()
+            strip = QColor(base)
+            strip.setAlpha(150)
             p.setPen(Qt.NoPen)
-            p.setBrush(tab)
-            p.drawRoundedRect(QRectF(self.W / 2 - 40, self.H - TAB_H, 80, TAB_H + 4), 3, 3)
+            p.setBrush(strip)
+            p.drawRoundedRect(QRectF(self.W / 2 - 70, self.H - ph, 140, ph + 4), 4, 4)
+            runs = [self.fg_hwnd in (c.get("hw") or [])
+                    for c in self.cells if c["t"] in ("item", "win") and c.get("hw")][:8]
+            pill_w = max(46.0, 16 + len(runs) * 11)
+            pill = QRectF(self.W / 2 - pill_w / 2, self.H - ph + 2, pill_w, ph - 4)
+            p.setBrush(QColor(18, 20, 26, 235))
+            p.drawRoundedRect(pill, pill.height() / 2, pill.height() / 2)
+            x = pill.center().x() - (len(runs) * 11 - 4) / 2
+            for act in runs:
+                if act:
+                    p.setBrush(QColor(34, 211, 238))
+                    p.drawRoundedRect(QRectF(x - 1, pill.center().y() - 1.8, 10, 3.6), 1.8, 1.8)
+                else:
+                    p.setBrush(QColor(255, 255, 255, 215))
+                    p.drawEllipse(QPointF(x + 2.5, pill.center().y()), 1.8, 1.8)
+                x += 11
+            if not runs:
+                p.setBrush(QColor(255, 255, 255, 130))
+                p.drawEllipse(QPointF(pill.center().x(), pill.center().y()), 1.8, 1.8)
             return
 
         bar, rects = self.layout_rects()
@@ -1883,6 +2150,7 @@ class Dock(QWidget):
 
         dot = QColor(fg)
         dot.setAlpha(220)
+        tiles = self.cfg.get("dock_style", "tiles") == "tiles"
         for i, (c, r) in enumerate(zip(self.cells, rects)):
             t = c["t"]
             if t == "sep":
@@ -1892,26 +2160,47 @@ class Dock(QWidget):
             rr = r.translated(0, self.bounce_off(i))
             hw = c.get("hw") or []
             active = bool(hw) and self.fg_hwnd in hw
-            if active:                                # ön plandaki pencerenin ikonu
+            if tiles:                                   # beyaz/koyu yuvarlak karo zemini
+                tile = QColor(255, 255, 255, 240) if not dark else base.lighter(185)
+                if dark:
+                    tile.setAlpha(235)
+                edge = QColor(14, 165, 183, 210) if active else (
+                    QColor(0, 0, 0, 28) if not dark else QColor(255, 255, 255, 34))
+                p.setPen(QPen(edge, 1.3 if active else 1))
+                p.setBrush(tile)
+                trad = max(5.0, rr.width() * 0.22)
+                p.drawRoundedRect(rr, trad, trad)
+            elif active:                                # ön plandaki pencerenin ikonu
                 p.setPen(Qt.NoPen)
                 p.setBrush(QColor(fg.red(), fg.green(), fg.blue(), 34))
                 p.drawRoundedRect(r.adjusted(-3, -2, 3, 2), 7, 7)
             if self.drag_out and i == self.pressed:
                 p.setOpacity(0.35)
+            ins = rr.width() * (0.12 if tiles else 0.0)
             if t == "quick":
-                self.draw_quick(p, c["id"], rr.adjusted(2, 2, -2, -2), fg)
+                self.draw_quick(p, c["id"], rr.adjusted(2 + ins, 2 + ins, -2 - ins, -2 - ins), fg)
             else:
                 pm = c["pix"]
-                p.drawPixmap(rr, pm, QRectF(pm.rect()))
+                ir = rr.adjusted(ins, ins, -ins, -ins)
+                p.drawPixmap(ir, pm, QRectF(pm.rect()))
             p.setOpacity(1.0)
             if hw:                                    # çalışıyor göstergesi
                 p.setPen(Qt.NoPen)
-                p.setBrush(dot)
-                cx, cy = r.center().x(), TOP + self.pad - 3.2
-                if active:
-                    p.drawRoundedRect(QRectF(cx - 5, cy - 1.2, 10, 2.4), 1.2, 1.2)
+                if tiles:
+                    cx, cy = r.center().x(), TOP + 2 * self.pad + self.base - 2.6
+                    if active:
+                        p.setBrush(QColor(14, 165, 183))
+                        p.drawRoundedRect(QRectF(cx - 5, cy - 1.2, 10, 2.4), 1.2, 1.2)
+                    else:
+                        p.setBrush(QColor(fg.red(), fg.green(), fg.blue(), 150))
+                        p.drawEllipse(QPointF(cx, cy), 1.4, 1.4)
                 else:
-                    p.drawEllipse(QPointF(cx, cy), 1.5, 1.5)
+                    p.setBrush(dot)
+                    cx, cy = r.center().x(), TOP + self.pad - 3.2
+                    if active:
+                        p.drawRoundedRect(QRectF(cx - 5, cy - 1.2, 10, 2.4), 1.2, 1.2)
+                    else:
+                        p.drawEllipse(QPointF(cx, cy), 1.5, 1.5)
 
         self.draw_info(p, fg)
 
@@ -2018,12 +2307,12 @@ class Dock(QWidget):
 
     def info_click(self, name):
         if name == "vol":
-            v = audio_state(toggle_mute=True)
-            if v is not None:
-                self.vol = v
-                self.update()
+            self.open_panel("vol")
             return
-        self.watcher.command(name)
+        if name == "media":
+            self.open_panel("media")
+            return
+        self.watcher.command(name, self.media_info.get("sid"))
         if name == "play":                              # anında geri bildirim
             info = dict(self.media_info)
             info["playing"] = not info.get("playing")
@@ -2318,6 +2607,7 @@ class Dock(QWidget):
     def apply_settings(self):
         save_cfg(self.cfg)
         set_autostart(self.cfg["autostart"])
+        self.hide_panel()
         self.shown = True
         self.tab_mode = False
         self.reload()
@@ -2452,6 +2742,479 @@ class MediaBalloon(QWidget):
         self.hover_btn = None
         self.update()
         self.dock.balloon_hide.start()
+
+
+class MediaPanel(QWidget):
+    """Ses karıştırıcı + aygıt seçimi + tüm medya oynatıcıları (referans flyout)."""
+    M = 12
+    CW = 340
+
+    def __init__(self, dock):
+        super().__init__(dock, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
+                         | Qt.WindowDoesNotAcceptFocus)
+        self.dock = dock
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setMouseTracking(True)
+        eff = QGraphicsDropShadowEffect(self)
+        eff.setBlurRadius(28)
+        eff.setOffset(0, 5)
+        eff.setColor(QColor(0, 0, 0, 140))
+        self.setGraphicsEffect(eff)
+        self.vol_out = self.vol_in = None
+        self.devs_out = self.devs_in = []
+        self.sessions = []
+        self.card_pix = {}
+        self.card_cols = {}
+        self.app_pix = {}
+        self.drag = None
+        self.hover = None
+        self.btn_press = None
+        self._audio_sig = None
+        self._media_sig = None
+        self.hfont = QFont(self.font())
+        self.hfont.setPointSizeF(8.5)
+        self.rfont = QFont(self.font())
+        self.rfont.setPointSizeF(9.0)
+        self.tfont = QFont(self.font())
+        self.tfont.setBold(True)
+        self.tfont.setPointSizeF(10.0)
+        self.timer = QTimer(self)
+        self.timer.setInterval(1000)
+        self.timer.timeout.connect(self.refresh_audio)
+
+    # ---------- veri ----------
+    def refresh_audio(self):
+        vo, vi = endpoint_volume(0), endpoint_volume(1)
+        do, di = audio_endpoints(0), audio_endpoints(1)
+        sig = (vo, vi, tuple((d["id"], d["default"]) for d in do),
+               tuple((d["id"], d["default"]) for d in di))
+        self.vol_out, self.vol_in, self.devs_out, self.devs_in = vo, vi, do[:3], di[:3]
+        if sig != self._audio_sig:
+            self._audio_sig = sig
+            self._resize()
+            self.update()
+
+    def set_sessions(self, sessions):
+        sessions = sessions[:3]
+        sig = tuple((s["sid"], s["title"], s["artist"], s["playing"], bool(s["thumb"]))
+                    for s in sessions)
+        self.sessions = sessions
+        for s in sessions:
+            key = (s["sid"], s["title"], s["artist"])
+            if key not in self.card_pix or (self.card_pix[key] is None and s["thumb"]):
+                pm = None
+                if s["thumb"]:
+                    q = QPixmap()
+                    if q.loadFromData(s["thumb"]) and not q.isNull():
+                        side = min(q.width(), q.height())
+                        q = q.copy((q.width() - side) // 2, (q.height() - side) // 2, side, side)
+                        pm = q.scaled(120, 120, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+                self.card_pix[key] = pm
+                self.card_cols[key] = art_colors(pm)
+            if s["app"] and s["app"] not in self.app_pix:
+                self.app_pix[s["app"]] = self._lookup_app_pix(s["app"])
+        keep = {(s["sid"], s["title"], s["artist"]) for s in sessions}
+        self.card_pix = {k: v for k, v in self.card_pix.items() if k in keep}
+        self.card_cols = {k: v for k, v in self.card_cols.items() if k in keep}
+        if sig != self._media_sig:
+            self._media_sig = sig
+            self._resize()
+            self.update()
+
+    def _lookup_app_pix(self, aumid):
+        stem = aumid.split("!")[0].lower()
+        if stem.endswith(".exe"):
+            stem = stem[:-4]
+        for ex in self.dock.iexe + [g["exe"] for g in self.dock.win_groups]:
+            if ex and Path(ex).stem.lower() == stem:
+                return load_pix(ex)
+        return None
+
+    # ---------- yerleşim ----------
+    def _layout(self):
+        L, W = {}, self.CW
+        x0, x1 = self.M + 14, self.M + W - 14
+        y = self.M + 12
+        L["h_vol"] = QRectF(x0, y, x1 - x0, 14)
+        y += 18
+        for key, vol in (("out", self.vol_out), ("in", self.vol_in)):
+            L["ico_" + key] = QRectF(x0, y, 20, 24)
+            L["cfg_" + key] = QRectF(x1 - 20, y, 20, 24)
+            L["sld_" + key] = QRectF(x0 + 28, y + 10, x1 - 20 - 8 - (x0 + 28), 4)
+            L["row_" + key] = QRectF(x0, y, x1 - x0, 24)
+            y += 28
+        y += 4
+        L["sep1"] = y
+        y += 9
+        for flow, devs in (("out", self.devs_out), ("in", self.devs_in)):
+            L["h_" + flow] = QRectF(x0, y, x1 - x0, 14)
+            y += 18
+            if not devs:
+                L["none_" + flow] = QRectF(x0, y, x1 - x0, 20)
+                y += 24
+            for i, d in enumerate(devs):
+                L[f"dev_{flow}_{i}"] = QRectF(x0, y, x1 - x0, 24)
+                y += 27
+            y += 3
+        L["sep2"] = y
+        y += 9
+        L["h_media"] = QRectF(x0, y, x1 - x0, 14)
+        y += 18
+        if not self.sessions:
+            L["none_media"] = QRectF(x0, y, x1 - x0, 20)
+            y += 24
+        for i, s in enumerate(self.sessions):
+            r = QRectF(x0, y, x1 - x0, 76)
+            L[f"card_{i}"] = r
+            art = QRectF(r.left() + 8, r.top() + 8, 60, 60)
+            L[f"art_{i}"] = art
+            L[f"badge_{i}"] = QRectF(art.left() - 4, art.bottom() - 12, 18, 18)
+            tx = art.right() + 10
+            tw = r.right() - 8 - tx
+            L[f"title_{i}"] = QRectF(tx, r.top() + 8, tw, 18)
+            L[f"artist_{i}"] = QRectF(tx, r.top() + 26, tw, 14)
+            bw = 26
+            bx = tx + max(0.0, (tw - 3 * (bw + 10)) / 2)
+            for nm in ("prev", "play", "next"):
+                L[f"btn_{i}_{nm}"] = QRectF(bx, r.top() + 44, bw, 26)
+                bx += bw + 10
+            y += 84
+        L["bottom"] = y + 2
+        return L
+
+    def _resize(self):
+        h = int(self._layout()["bottom"] + self.M)
+        self.setFixedSize(self.CW + 2 * self.M, h)
+
+    def open_at(self, gpos):
+        self.refresh_audio()
+        self.set_sessions(self.dock.watcher.sessions)
+        g = QApplication.primaryScreen().geometry()
+        x = max(g.left(), min(gpos.x() - self.width() // 2, g.right() - self.width()))
+        y = max(g.top(), min(gpos.y(), g.bottom() - self.height()))
+        self.move(x, y)
+        self.show()
+        self.raise_()
+        self.timer.start()
+
+    def hideEvent(self, e):
+        self.timer.stop()
+        self.drag = None
+        super().hideEvent(e)
+
+    # ---------- çizim ----------
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        base, dark = self.dock.colors()
+        fg = QColor(255, 255, 255) if dark else QColor(32, 32, 32)
+        dim = QColor(fg)
+        dim.setAlpha(150)
+        accent = QColor(16, 124, 135)
+        L = self._layout()
+        bg = QColor(base)
+        bg.setAlpha(246)
+        p.setPen(QPen(QColor(255, 255, 255, 45) if dark else QColor(0, 0, 0, 40), 1))
+        p.setBrush(bg)
+        p.drawRoundedRect(QRectF(self.M, self.M, self.CW, self.height() - 2 * self.M), 12, 12)
+        p.setFont(self.hfont)
+        p.setPen(dim)
+        for k, txt in (("h_vol", "Master Volume"), ("h_out", "Output device"),
+                       ("h_in", "Input device"), ("h_media", "Media Players")):
+            p.drawText(L[k], Qt.AlignLeft | Qt.AlignVCenter, txt)
+        sepc = QColor(fg)
+        sepc.setAlpha(26)
+        p.setPen(QPen(sepc, 1))
+        for k in ("sep1", "sep2"):
+            p.drawLine(QPointF(self.M + 14, L[k]), QPointF(self.M + self.CW - 14, L[k]))
+        for key, vol in (("out", self.vol_out), ("in", self.vol_in)):
+            muted = bool(vol and vol[1])
+            ic = dim if muted else fg
+            if key == "out":
+                self._draw_spk(p, L["ico_" + key], ic, muted)
+            else:
+                self._draw_mic(p, L["ico_" + key], ic, muted)
+            tr = L["sld_" + key]
+            track = QColor(fg)
+            track.setAlpha(36)
+            p.setPen(Qt.NoPen)
+            p.setBrush(track)
+            p.drawRoundedRect(tr, 2, 2)
+            pct = (vol[0] if vol else 0) / 100.0
+            if muted:
+                fill = QColor(fg)
+                fill.setAlpha(70)
+                p.setBrush(fill)
+            else:
+                p.setBrush(accent)
+            p.drawRoundedRect(QRectF(tr.left(), tr.top(), tr.width() * pct, tr.height()), 2, 2)
+            kx = tr.left() + tr.width() * pct
+            p.setPen(QPen(QColor(0, 0, 0, 60), 1))
+            p.setBrush(QColor(255, 255, 255) if not dark else QColor(235, 235, 235))
+            p.drawEllipse(QPointF(kx, tr.center().y()), 6.5, 6.5)
+            self._draw_cfg(p, L["cfg_" + key], dim if self.hover != "cfg_" + key else fg)
+        p.setFont(self.rfont)
+        for flow, devs in (("out", self.devs_out), ("in", self.devs_in)):
+            if not devs:
+                p.setPen(dim)
+                p.drawText(L["none_" + flow], Qt.AlignLeft | Qt.AlignVCenter, "Aygıt bulunamadı.")
+            for i, d in enumerate(devs):
+                r = L[f"dev_{flow}_{i}"]
+                sel = d["default"]
+                hov = self.hover == f"dev_{flow}_{i}"
+                if sel:
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(accent)
+                    p.drawRoundedRect(r, 6, 6)
+                elif hov:
+                    hc = QColor(fg)
+                    hc.setAlpha(20)
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(hc)
+                    p.drawRoundedRect(r, 6, 6)
+                badge = QRectF(r.left() + 4, r.top() + 3, 34, 18)
+                bc = QColor(255, 255, 255, 52) if sel else QColor(fg.red(), fg.green(), fg.blue(), 26)
+                p.setPen(Qt.NoPen)
+                p.setBrush(bc)
+                p.drawRoundedRect(badge, 4, 4)
+                tc = QColor(255, 255, 255) if sel else fg
+                p.setPen(tc)
+                f = QFont(self.font())
+                f.setPointSizeF(8.0)
+                p.setFont(f)
+                p.drawText(QRectF(badge.left(), badge.top(), 16, 18), Qt.AlignCenter, "♫")
+                self._draw_spk(p, QRectF(badge.left() + 16, badge.top() + 3, 14, 12), tc, False)
+                p.setFont(self.rfont)
+                p.setPen(tc)
+                tx = badge.right() + 8
+                name = QFontMetrics(self.rfont).elidedText(d["name"], Qt.ElideRight,
+                                                           int(r.right() - 6 - tx))
+                p.drawText(QRectF(tx, r.top(), r.right() - 6 - tx, r.height()),
+                           Qt.AlignLeft | Qt.AlignVCenter, name)
+        if not self.sessions:
+            p.setPen(dim)
+            p.drawText(L["none_media"], Qt.AlignLeft | Qt.AlignVCenter, "Şu an çalan medya yok.")
+        for i, s in enumerate(self.sessions):
+            r = L[f"card_{i}"]
+            key = (s["sid"], s["title"], s["artist"])
+            c1, c2 = self.card_cols.get(key, (QColor(64, 68, 88), QColor(30, 32, 44)))
+            grad = QLinearGradient(r.topLeft(), r.topRight())
+            grad.setColorAt(0, c1)
+            grad.setColorAt(1, c2)
+            p.setPen(QPen(QColor(255, 255, 255, 36), 1))
+            p.setBrush(grad)
+            p.drawRoundedRect(r, 10, 10)
+            art = L[f"art_{i}"]
+            pm = self.card_pix.get(key)
+            if pm:
+                ap = QPainterPath()
+                ap.addRoundedRect(art, 7, 7)
+                p.save()
+                p.setClipPath(ap)
+                p.drawPixmap(art, pm, QRectF(pm.rect()))
+                p.restore()
+            else:
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(255, 255, 255, 36))
+                p.drawRoundedRect(art, 7, 7)
+                p.setPen(QColor(255, 255, 255, 200))
+                p.setFont(self.tfont)
+                p.drawText(art, Qt.AlignCenter, "♪")
+            br = L[f"badge_{i}"]
+            apix = self.app_pix.get(s["app"])
+            p.setPen(QPen(QColor(0, 0, 0, 90), 1))
+            if apix:
+                p.setBrush(QColor(255, 255, 255))
+                p.drawRoundedRect(br, 5, 5)
+                p.drawPixmap(br.adjusted(2, 2, -2, -2), apix, QRectF(apix.rect()))
+            else:
+                hue = (sum(ord(ch) for ch in s["app"]) * 47) % 360 if s["app"] else 210
+                p.setBrush(QColor.fromHsv(hue, 150, 190))
+                p.drawEllipse(br)
+                p.setPen(QColor(255, 255, 255))
+                f = QFont(self.font())
+                f.setBold(True)
+                f.setPointSizeF(8.0)
+                p.setFont(f)
+                p.drawText(br, Qt.AlignCenter, (s["app"][:1] or "♪").upper())
+            p.setFont(self.tfont)
+            p.setPen(QColor(255, 255, 255))
+            t = QFontMetrics(self.tfont).elidedText(s["title"] or "—", Qt.ElideRight,
+                                                    int(L[f"title_{i}"].width()))
+            p.drawText(L[f"title_{i}"], Qt.AlignHCenter | Qt.AlignVCenter, t)
+            f = QFont(self.font())
+            f.setPointSizeF(8.5)
+            p.setFont(f)
+            p.setPen(QColor(255, 255, 255, 175))
+            a = QFontMetrics(f).elidedText(s["artist"] or "", Qt.ElideRight,
+                                           int(L[f"artist_{i}"].width()))
+            p.drawText(L[f"artist_{i}"], Qt.AlignHCenter | Qt.AlignVCenter, a)
+            for nm in ("prev", "play", "next"):
+                bk = f"btn_{i}_{nm}"
+                br2 = L[bk]
+                if self.hover == bk:
+                    hc = QColor(255, 255, 255, 40)
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(hc)
+                    p.drawEllipse(br2.center(), 14, 14)
+                kind = ("pause" if s["playing"] else "play") if nm == "play" else nm
+                draw_media_btn(p, kind, br2, QColor(255, 255, 255,
+                                                    255 if self.btn_press == bk else 225))
+        p.setFont(self.font())
+
+    def _draw_spk(self, p, r, col, muted):
+        p.setPen(Qt.NoPen)
+        p.setBrush(col)
+        cx, cy = r.center().x(), r.center().y()
+        w, h = r.width(), r.height()
+        p.drawRect(QRectF(cx - w * 0.34, cy - h * 0.16, w * 0.18, h * 0.32))
+        p.drawPolygon(QPolygonF([QPointF(cx - w * 0.16, cy - h * 0.16),
+                                 QPointF(cx + w * 0.06, cy - h * 0.34),
+                                 QPointF(cx + w * 0.06, cy + h * 0.34),
+                                 QPointF(cx - w * 0.16, cy + h * 0.16)]))
+        pen = QPen(col, max(1.2, w * 0.07))
+        pen.setCapStyle(Qt.RoundCap)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        if muted:
+            p.drawLine(QPointF(cx + w * 0.16, cy - h * 0.16), QPointF(cx + w * 0.36, cy + h * 0.16))
+            p.drawLine(QPointF(cx + w * 0.36, cy - h * 0.16), QPointF(cx + w * 0.16, cy + h * 0.16))
+        else:
+            p.drawArc(QRectF(cx - w * 0.02, cy - h * 0.22, w * 0.3, h * 0.44), -60 * 16, 120 * 16)
+            p.drawArc(QRectF(cx - w * 0.1, cy - h * 0.36, w * 0.52, h * 0.72), -55 * 16, 110 * 16)
+
+    def _draw_mic(self, p, r, col, muted):
+        cx, cy = r.center().x(), r.center().y()
+        w, h = r.width(), r.height()
+        p.setPen(Qt.NoPen)
+        p.setBrush(col)
+        p.drawRoundedRect(QRectF(cx - w * 0.11, cy - h * 0.36, w * 0.22, h * 0.46),
+                          w * 0.11, w * 0.11)
+        pen = QPen(col, max(1.2, w * 0.07))
+        pen.setCapStyle(Qt.RoundCap)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        p.drawArc(QRectF(cx - w * 0.24, cy - h * 0.2, w * 0.48, h * 0.44), 180 * 16, 180 * 16)
+        p.drawLine(QPointF(cx, cy + h * 0.24), QPointF(cx, cy + h * 0.36))
+        if muted:
+            p.drawLine(QPointF(cx - w * 0.3, cy - h * 0.34), QPointF(cx + w * 0.3, cy + h * 0.34))
+
+    def _draw_cfg(self, p, r, col):
+        pen = QPen(col, max(1.2, r.width() * 0.07))
+        pen.setCapStyle(Qt.RoundCap)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        w, h = r.width(), r.height()
+        cx, cy = r.center().x(), r.center().y()
+        for dy, kx in ((-0.26, 0.18), (0.0, -0.14), (0.26, 0.06)):
+            y = cy + h * dy
+            p.drawLine(QPointF(cx - w * 0.32, y), QPointF(cx + w * 0.32, y))
+            p.setBrush(col)
+            p.setPen(Qt.NoPen)
+            p.drawEllipse(QPointF(cx + w * kx, y), w * 0.085, w * 0.085)
+            p.setPen(pen)
+            p.setBrush(Qt.NoBrush)
+
+    # ---------- fare ----------
+    def _hit(self, pos):
+        L = self._layout()
+        for key in ("out", "in"):
+            if L["sld_" + key].adjusted(-4, -10, 4, 10).contains(pos):
+                return "sld_" + key
+            if L["ico_" + key].adjusted(-2, -2, 2, 2).contains(pos):
+                return "ico_" + key
+            if L["cfg_" + key].contains(pos):
+                return "cfg_" + key
+        for flow, devs in (("out", self.devs_out), ("in", self.devs_in)):
+            for i in range(len(devs)):
+                if L[f"dev_{flow}_{i}"].contains(pos):
+                    return f"dev_{flow}_{i}"
+        for i in range(len(self.sessions)):
+            for nm in ("prev", "play", "next"):
+                if L[f"btn_{i}_{nm}"].adjusted(-2, -2, 2, 2).contains(pos):
+                    return f"btn_{i}_{nm}"
+        return None
+
+    def _apply_slider(self, key, x):
+        tr = self._layout()["sld_" + key]
+        pct = round(max(0.0, min(1.0, (x - tr.left()) / tr.width())) * 100)
+        flow = 0 if key == "out" else 1
+        v = endpoint_volume(flow, set_pct=pct)
+        if v is not None:
+            if flow == 0:
+                self.vol_out = v
+                self.dock.vol = v
+                self.dock.update()
+            else:
+                self.vol_in = v
+        self.update()
+
+    def mousePressEvent(self, e):
+        if e.button() != Qt.LeftButton:
+            return
+        h = self._hit(e.position())
+        self.btn_press = h
+        if h and h.startswith("sld_"):
+            self.drag = h[4:]
+            self._apply_slider(self.drag, e.position().x())
+
+    def mouseMoveEvent(self, e):
+        if self.drag:
+            self._apply_slider(self.drag, e.position().x())
+            return
+        h = self._hit(e.position())
+        if h != self.hover:
+            self.hover = h
+            self.update()
+        self.setCursor(Qt.PointingHandCursor if h and not h.startswith("sld_")
+                       else (Qt.SizeHorCursor if h else Qt.ArrowCursor))
+
+    def mouseReleaseEvent(self, e):
+        if e.button() != Qt.LeftButton:
+            return
+        was_drag, self.drag = self.drag, None
+        h, self.btn_press = self.btn_press, None
+        if was_drag:
+            self.refresh_audio()
+            return
+        if h is None or self._hit(e.position()) != h:
+            return
+        if h.startswith("ico_"):
+            flow = 0 if h == "ico_out" else 1
+            v = self.vol_out if flow == 0 else self.vol_in
+            if v is not None:
+                endpoint_volume(flow, set_mute=not v[1])
+                self.refresh_audio()
+                if flow == 0:
+                    self.dock.vol = self.vol_out
+                    self.dock.update()
+        elif h.startswith("cfg_"):
+            QDesktopServices.openUrl(QUrl("ms-settings:sound"))
+        elif h.startswith("dev_"):
+            _, flow, i = h.split("_")
+            devs = self.devs_out if flow == "out" else self.devs_in
+            d = devs[int(i)]
+            if not d["default"] and set_default_endpoint(d["id"], 0 if flow == "out" else 1):
+                self.refresh_audio()
+                self.dock.vol = self.vol_out
+                self.dock.update()
+        elif h.startswith("btn_"):
+            _, i, nm = h.split("_")
+            s = self.sessions[int(i)]
+            self.dock.watcher.command(nm, s["sid"])
+            if nm == "play":
+                s["playing"] = not s["playing"]
+                self._media_sig = None
+                self.update()
+
+    def enterEvent(self, e):
+        self.dock.panel_hide.stop()
+
+    def leaveEvent(self, e):
+        self.hover = None
+        self.update()
+        self.dock.panel_hide.start()
 
 # ======================================================================
 #  Ayarlar penceresi
@@ -2685,6 +3448,7 @@ class SettingsDialog(QDialog):
               ("Koyu", "dark"), ("Özel renk", "custom")]
     GEARS = [("Her zaman göster", "always"), ("Fareyle gelince göster", "hover"),
              ("Gizle", "never")]
+    STYLES = [("Karolar ve medya kartı", "tiles"), ("Klasik (düz ikonlar)", "classic")]
 
     def __init__(self, dock):
         super().__init__(None)
@@ -2902,6 +3666,11 @@ class SettingsDialog(QDialog):
         self.cmb_theme.currentIndexChanged.connect(self.theme_changed)
         v.addWidget(self.card("Tema", "Otomatik seçeneği Windows'un açık/koyu modunu izler.",
                               self.cmb_theme))
+        self.cmb_style = self.combo(self.STYLES, c.get("dock_style", "tiles"))
+        v.addWidget(self.card("Dock görünümü",
+                              "Karolar: yuvarlak ikon zeminleri, gradyanlı medya kartı ve gelişmiş "
+                              "ses paneli. Klasik: düz ikonlar ve medya balonu.",
+                              self.cmb_style))
         self.btn_color = QPushButton()
         self.btn_color.clicked.connect(self.pick_color)
         v.addWidget(self.card("Özel arka plan rengi", "Sadece 'Özel renk' temasında kullanılır.",
@@ -3085,6 +3854,7 @@ class SettingsDialog(QDialog):
         c["opacity"] = self.s_op[1].value()
         c["radius"] = self.s_rad[1].value()
         c["theme"] = self.cmb_theme.currentData()
+        c["dock_style"] = self.cmb_style.currentData()
         c["color"] = self.color
         c["gear_mode"] = self.cmb_gear.currentData()
         c["show_labels"] = self.t_labels.isChecked()
