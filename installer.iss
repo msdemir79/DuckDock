@@ -1,6 +1,6 @@
 [Setup]
 AppName=DuckDock
-AppVersion=1.2.1
+AppVersion=1.3.0
 DefaultDirName={autopf}\DuckDock
 DefaultGroupName=DuckDock
 OutputDir=Output

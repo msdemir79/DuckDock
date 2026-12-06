@@ -1,26 +1,40 @@
 """DuckDock - Windows için üst orta dock + görev çubuğu. Hafif: sadece QtWidgets, boşta CPU ~%0."""
-import sys, os, json, math, tempfile, time, subprocess, re, threading, urllib.request, hashlib
+import sys, os, json, math, tempfile, time, subprocess, threading, urllib.request, argparse
 import urllib.parse, traceback
 from pathlib import Path
 
 from PySide6.QtCore import (Qt, QTimer, QRectF, QPointF, QPropertyAnimation, QEasingCurve,
-                            QFileInfo, QLockFile, QSize, QPoint, QStandardPaths, Property,
-                            QDateTime, QLocale, QUrl, QObject, Signal)
+                            QFileInfo, QLockFile, QSize, QPoint, QStandardPaths,
+                            QDateTime, QLocale, QUrl)
 from PySide6.QtGui import (QPainter, QColor, QPixmap, QIcon, QPen, QFont, QFontMetrics,
-                           QPolygonF, QPainterPath, QFontDatabase, QImage, qGray,
+                           QPolygonF, QPainterPath, QImage, qGray,
                            QLinearGradient, QDesktopServices)
 from PySide6.QtWidgets import (QApplication, QWidget, QMenu, QFileDialog, QDialog,
                                QVBoxLayout, QHBoxLayout, QListWidget, QPushButton,
-                               QSlider, QLabel, QColorDialog, QComboBox, QAbstractButton,
+                               QSlider, QLabel, QColorDialog, QComboBox,
                                QStackedWidget, QScrollArea, QFrame, QLineEdit,
                                QFileIconProvider, QMessageBox, QSystemTrayIcon, QListWidgetItem,
                                QGraphicsDropShadowEffect)
 
-APP = "DuckDock"
-APP_VERSION = "1.2.1"
+import duckdock_config as config_store
+from duckdock_config import (APP, APP_VERSION, CFG_DIR, CFG_FILE, DEFAULTS,
+                             load_cfg, reset_config, save_cfg)
+from duckdock_updater import UpdateChecker, launch_installer
+from duckdock_preview import DwmThumbnailPreview
+from duckdock_ui import (Ghost, NAV_GLYPHS, ROW_GLYPHS, Toggle, fluent_palette,
+                         fluent_qss, glyph_pix, icon_family)
+from duckdock_windows import TaskbarAutoHide, parse_lhm, query_fullscreen_state
+
 LEGACY_APP = "TopDock"
-CFG_DIR = Path(os.environ.get("APPDATA", str(Path.home()))) / APP
-CFG_FILE = CFG_DIR / "settings.json"
+
+
+def save_cfg_or_warn(cfg):
+    try:
+        save_cfg(cfg)
+        return True
+    except (OSError, ValueError) as ex:
+        QMessageBox.warning(None, APP, f"Ayarlar kaydedilemedi:\n{ex}")
+        return False
 
 TOP = 4            # ekran üstünden boşluk (px)
 LABEL_ZONE = 30    # barın altında ad etiketi için ayrılan alan
@@ -45,59 +59,6 @@ SHELL_ICONS = {
     THISPC: QFileIconProvider.IconType.Computer,
     NETWORK: QFileIconProvider.IconType.Network,
 }
-
-DEFAULTS = {
-    "icon_size": 48,
-    "max_scale": 1.6,
-    "opacity": 75,          # yüzde
-    "color": "#1e1e1e",     # sadece theme == "custom" iken kullanılır
-    "radius": 18,
-    "theme": "auto",        # auto | light | dark | custom
-    "dock_style": "tiles",  # tiles | classic
-    "autohide": False,
-    "autostart": False,
-    "gear_mode": "always",  # always | hover | never
-    "show_labels": True,
-    "show_quick": True,     # Başlat / Ara / Görev Görünümü / Bildirimler
-    "show_windows": True,   # sabitlenmemiş açık pencereler
-    "reserve_space": False, # üstte ekran alanı ayır (appbar)
-    "show_media": True,     # çalan medya
-    "show_cpu": True,
-    "show_ram": True,
-    "show_temp": True,      # LibreHardwareMonitor gerekir; veri yoksa görünmez
-    "show_fan": True,
-    "show_volume": True,
-    "show_battery": True,   # pil yoksa görünmez
-    "show_clock": True,
-    "sensor_url": "http://localhost:8085/data.json",
-    "update_check": True,   # açılışta + 24 saatte bir GitHub release denetimi
-    "update_auto": True,    # yeni sürümü indirip sessizce kur (uygulama yeniden başlar)
-    "items": [],            # [{"path": ..., "name": ...}]
-}
-
-
-# ======================================================================
-#  Yapılandırma
-# ======================================================================
-def load_cfg():
-    cfg = dict(DEFAULTS)
-    try:
-        cfg.update(json.loads(CFG_FILE.read_text(encoding="utf-8")))
-    except Exception:
-        pass
-    if "show_settings" in cfg:                      # eski sürümden geçiş
-        if cfg.pop("show_settings") is False:
-            cfg["gear_mode"] = "never"
-    return cfg
-
-
-def save_cfg(cfg):
-    try:
-        CFG_DIR.mkdir(parents=True, exist_ok=True)
-        CFG_FILE.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
-    except Exception:
-        pass
-
 
 def set_autostart(enable):
     try:
@@ -526,43 +487,6 @@ class SysStats:
             return int(m.dwMemoryLoad)
         except Exception:
             return None
-
-
-def parse_lhm(data):
-    """LibreHardwareMonitor / OpenHardwareMonitor data.json ağacından (sıcaklık, fan rpm)."""
-    temps, fans = [], []
-
-    def walk(node, path):
-        text = str(node.get("Text", ""))
-        val = str(node.get("Value", "") or "")
-        kids = node.get("Children") or []
-        p = path + [text]
-        if not kids and val:
-            m = re.match(r"\s*(-?\d+(?:[.,]\d+)?)\s*(.*)", val)
-            if m:
-                num = float(m.group(1).replace(",", "."))
-                unit = m.group(2).upper()
-                if "°C" in unit or unit.strip() == "C":
-                    temps.append((" ".join(p).lower(), num))
-                elif "RPM" in unit:
-                    fans.append((" ".join(p).lower(), num))
-        for k in kids:
-            walk(k, p)
-
-    walk(data, [])
-
-    temp = None
-    cpu_like = [t for t in temps if any(k in t[0] for k in ("cpu", "ryzen", "intel", "amd", "core"))]
-    pool = cpu_like or temps
-    for key in ("package", "tctl", "tdie", "average", "max"):
-        hit = [t for t in pool if key in t[0]]
-        if hit:
-            temp = hit[0][1]
-            break
-    if temp is None and pool:
-        temp = pool[0][1]
-    spin = [f[1] for f in fans if f[1] > 0]
-    return temp, (max(spin) if spin else None)
 
 
 def acpi_temp():
@@ -1298,19 +1222,26 @@ def draw_media_btn(p, kind, r, fg):
 #  Dock
 # ======================================================================
 class Dock(QWidget):
-    def __init__(self, cfg):
+    def __init__(self, cfg, screen=None, master=None, taskbar_manager=None, no_update=False):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
                          | Qt.WindowDoesNotAcceptFocus)
         self.cfg = cfg
+        self.screen = screen or QApplication.primaryScreen()
+        self.master = master
+        self.docks = master.docks if master else [self]
+        self.taskbar_manager = taskbar_manager or (master.taskbar_manager if master else None)
+        self.no_update_this_run = no_update
+        self.fullscreen = False
+        self.auto_hide_active = bool(cfg["autohide"])
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setMouseTracking(True)
         self.setAcceptDrops(True)
 
         self.gear_pix = make_gear_pix()
-        self.sysstats = SysStats()
-        self.sens = SensorReader()
-        self.watcher = MediaWatcher()
+        self.sysstats = master.sysstats if master else SysStats()
+        self.sens = master.sens if master else SensorReader()
+        self.watcher = master.watcher if master else MediaWatcher()
         self.ipix, self.iexe, self.item_hw = [], [], []
         self.cells, self.scales, self.targets = [], [], []
         self.item_off = 0
@@ -1370,9 +1301,19 @@ class Dock(QWidget):
         self.poll_timer = QTimer(self)
         self.poll_timer.setInterval(1000)
         self.poll_timer.timeout.connect(self.poll)
-        self.poll_timer.start()
+        if master is None:
+            self.poll_timer.start()
+        self.mirror_timer = None
+        self._mirror_layout_key = None
+        self._mirror_visual_key = None
+        if master is not None:
+            self.mirror_timer = QTimer(self)
+            self.mirror_timer.setInterval(500)
+            self.mirror_timer.timeout.connect(self.sync_from_master)
+            self.mirror_timer.start()
 
         self.balloon = None
+        self.window_preview = DwmThumbnailPreview(self)
         self.fx_cache = {}
         self.balloon_show = QTimer(self)
         self.balloon_show.setSingleShot(True)
@@ -1391,6 +1332,42 @@ class Dock(QWidget):
 
         self.reload()
 
+    def sync_from_master(self, force=False):
+        if self.master is None:
+            return
+        master = self.master
+        self.win_groups = [dict(g) for g in master.win_groups]
+        self.win_order = list(master.win_order)
+        self.win_titles = dict(master.win_titles)
+        self.item_hw = [list(hw) for hw in master.item_hw]
+        self.fg_hwnd = master.fg_hwnd
+        self._win_sig = master._win_sig
+        self._win_keys = master._win_keys
+        self.cpu_pct, self.ram_pct = master.cpu_pct, master.ram_pct
+        self.vol, self.bat = master.vol, master.bat
+        self.clock_time, self.clock_date = master.clock_time, master.clock_date
+        self.sys_dark = master.sys_dark
+        self.media_info, self.media_pix = master.media_info, master.media_pix
+        self._media_key, self._sens_sig = master._media_key, master._sens_sig
+        self._avail_sig = master._avail_sig
+        self.fullscreen = master.fullscreen
+        self.auto_hide_active = master.auto_hide_active
+
+        layout_key = (self._win_sig, self._media_key, self._avail_sig,
+                      self.cfg.get("show_quick"), self.cfg.get("show_windows"),
+                      self.cfg.get("gear_mode"), tuple((i.get("path"), i.get("name"))
+                                                       for i in self.items))
+        visual_key = (layout_key, self.cpu_pct, self.ram_pct, self.vol, self.bat,
+                      self.clock_time, self.clock_date, self.sens.temp, self.sens.fan,
+                      self.sys_dark)
+        if force or layout_key != self._mirror_layout_key:
+            self._mirror_layout_key = layout_key
+            self.build_cells()
+            self.relayout()
+        if force or visual_key != self._mirror_visual_key:
+            self._mirror_visual_key = visual_key
+            self.update()
+
     # ---------- veri ----------
     @property
     def items(self):
@@ -1407,6 +1384,7 @@ class Dock(QWidget):
         self.hide_balloon()
         self.hide_panel()
         c = self.cfg
+        self.auto_hide_active = bool(c["autohide"] or self.fullscreen)
         self.ipix = [load_pix(it["path"]) for it in self.items]
         self.iexe = [exe_of(it["path"]) for it in self.items]
         self.item_hw = [[] for _ in self.items]
@@ -1415,11 +1393,15 @@ class Dock(QWidget):
         self._win_keys = None
         self._ready = False
         self.build_cells()
-        self.poll_sys(force=True)
+        if self.master is None:
+            self.poll_sys(force=True)
         self.relayout()
         self._ready = True
-        self.poll_windows(force=True)
-        self.sync_services()
+        if self.master is None:
+            self.poll_windows(force=True)
+            self.sync_services()
+        else:
+            self.sync_from_master(force=True)
         self.update_appbar(force=True)
         self.update()
 
@@ -1516,7 +1498,7 @@ class Dock(QWidget):
         """Pencere boyutunu ve ikon boyutunu hesaplar; ekrana sığmazsa ikonları küçültür."""
         cfgb = int(self.cfg["icon_size"])
         self.maxs = float(self.cfg["max_scale"])
-        g = QApplication.primaryScreen().geometry()
+        g = self.screen.geometry()
         extra_gear = 1 if (self.cfg["gear_mode"] == "hover" and not self.gear_on) else 0
         n_ic = sum(1 for k in self.cells if k["t"] != "sep") + extra_gear
         n_sep = sum(1 for k in self.cells if k["t"] == "sep")
@@ -1690,12 +1672,18 @@ class Dock(QWidget):
     # ---------- periyodik kontrol ----------
     def poll(self):
         self.tick += 1
+        if self.master is not None:
+            return
+        fullscreen = query_fullscreen_state()
+        if fullscreen is not None and fullscreen != self.fullscreen:
+            for dock in self.docks:
+                dock.set_fullscreen_active(fullscreen)
         if self.tick % 3 == 0:
             d = system_is_dark()
             if d != self.sys_dark:
                 self.sys_dark = d
                 self.update()
-        active = self.shown and self.isVisible()
+        active = any(dock.shown and dock.isVisible() for dock in self.docks)
         self.watcher.paused = not (active and self.cfg["show_media"])
         if not active:
             return
@@ -1847,8 +1835,17 @@ class Dock(QWidget):
     def peek_h(self):
         return 16 if self.cfg.get("dock_style", "tiles") == "tiles" else TAB_H
 
+    def set_fullscreen_active(self, active):
+        was_fullscreen = self.fullscreen
+        self.fullscreen = active
+        self.auto_hide_active = bool(self.cfg["autohide"] or active)
+        if active and not was_fullscreen:
+            self.slide(False, force=True)
+        elif was_fullscreen and not self.auto_hide_active:
+            self.slide(True, force=True)
+
     def target_pos(self, show):
-        g = QApplication.primaryScreen().geometry()
+        g = self.screen.geometry()
         x = g.x() + (g.width() - self.width()) // 2
         y = g.y() if show else g.y() - (self.height() - self.peek_h())
         return QPoint(x, y)
@@ -1858,7 +1855,7 @@ class Dock(QWidget):
 
     def update_appbar(self, force=False):
         """'Ekranda yer ayır' açıksa üstte yer ayırır (otomatik gizleme açıkken ayrılmaz)."""
-        want = bool(self.cfg["reserve_space"] and not self.cfg["autohide"])
+        want = bool(self.cfg["reserve_space"] and not self.auto_hide_active)
         try:
             hwnd = int(self.winId())
         except Exception:
@@ -1868,7 +1865,7 @@ class Dock(QWidget):
                 appbar_apply(hwnd, (0, 0, 0, 0), False)
                 self._appbar_h = None
             return
-        scr = QApplication.primaryScreen()
+        scr = self.screen
         dpr = scr.devicePixelRatio()
         g = scr.geometry()
         h = int((TOP + self.rest_bar_h + 4) * dpr)
@@ -1886,11 +1883,14 @@ class Dock(QWidget):
         except Exception:
             pass
 
-    def slide(self, show):
-        if not show and (self.menu_open or self.settings_dlg is not None
+    def slide(self, show, force=False):
+        if not force and not show and (self.menu_open or self.settings_dlg is not None
                          or (self.balloon is not None and self.balloon.isVisible())
                          or (self.panel is not None and self.panel.isVisible())):
             return
+        if force and not show:
+            self.hide_balloon()
+            self.hide_panel()
         self.shown = show
         if show:
             self.tab_mode = False
@@ -1909,19 +1909,20 @@ class Dock(QWidget):
             self.hover = -1
             if self.cfg["gear_mode"] == "hover":
                 self.set_gear(False)
-            if self.cfg["autohide"]:
+            if self.auto_hide_active:
                 self.hide_timer.start()
 
     def enterEvent(self, e):
         self.hide_timer.stop()
         self.panel_hide.stop()
-        if self.cfg["autohide"] and not self.shown:
+        if self.auto_hide_active and not self.shown:
             self.slide(True)
         if self.cfg["gear_mode"] == "hover":
             self.set_gear(True)
 
     def leaveEvent(self, e):
         self.balloon_show.stop()
+        self.window_preview.hide_preview()
         if self.balloon and self.balloon.isVisible():
             self.balloon_hide.start()
         if self.panel and self.panel.isVisible() and not self.panel.underMouse():
@@ -1934,7 +1935,7 @@ class Dock(QWidget):
             return
         if self.cfg["gear_mode"] == "hover":
             self.set_gear(False)
-        if self.cfg["autohide"]:
+        if self.auto_hide_active:
             self.hide_timer.start()
 
     # ---------- animasyon ----------
@@ -2292,8 +2293,23 @@ class Dock(QWidget):
         idx = self.index_at(e.position())
         if idx != self.hover:
             self.hover = idx
+        self.update_window_preview(idx, e.globalPosition().toPoint())
         self.update_balloon_hover(e.position())
         self.update()
+
+    def update_window_preview(self, idx, position):
+        if self.dragged or not 0 <= idx < len(self.cells):
+            self.window_preview.hide_preview()
+            return
+        cell = self.cells[idx]
+        if cell["t"] != "win" or not cell.get("hw"):
+            self.window_preview.hide_preview()
+            return
+        self.window_preview.show_for(cell["hw"][0], position)
+
+    def closeEvent(self, event):
+        self.window_preview.hide_preview()
+        super().closeEvent(event)
 
     def move_item(self, a, b):
         for lst in (self.items, self.ipix, self.iexe, self.item_hw):
@@ -2322,7 +2338,7 @@ class Dock(QWidget):
             if out and ip >= 0:
                 self.remove(ip)
             else:
-                save_cfg(self.cfg)
+                save_cfg_or_warn(self.cfg)
                 self.update()
         elif ci >= 0 and ci == self.index_at(e.position()):
             self.activate(ci)
@@ -2533,12 +2549,16 @@ class Dock(QWidget):
         if any(i["path"].lower() == it["path"].lower() for i in self.items):
             return
         self.items.append(it)
-        save_cfg(self.cfg)
+        if not save_cfg_or_warn(self.cfg):
+            self.items.pop()
+            return
         self.reload()
 
     def remove(self, ip):
-        del self.items[ip]
-        save_cfg(self.cfg)
+        item = self.items.pop(ip)
+        if not save_cfg_or_warn(self.cfg):
+            self.items.insert(ip, item)
+            return
         self.reload()
 
     def pick_app(self):
@@ -2557,7 +2577,7 @@ class Dock(QWidget):
     def dragEnterEvent(self, e):
         if e.mimeData().hasUrls():
             self.hide_timer.stop()
-            if self.cfg["autohide"] and not self.shown:
+            if self.auto_hide_active and not self.shown:
                 self.slide(True)
             e.acceptProposedAction()
 
@@ -2575,7 +2595,7 @@ class Dock(QWidget):
         self.hover = -1
         self.targets = [1.0] * len(self.scales)
         self.timer.start()
-        if self.cfg["autohide"] and not self.underMouse():
+        if self.auto_hide_active and not self.underMouse():
             self.hide_timer.start()
 
     def dropEvent(self, e):
@@ -2626,15 +2646,28 @@ class Dock(QWidget):
         self.slide(True)
         self.settings_dlg.exec()
         self.settings_dlg = None
-        if self.cfg["autohide"] and not self.underMouse():
-            self.hide_timer.start()
+        for dock in self.docks:
+            if dock.fullscreen and not dock.cfg["autohide"]:
+                dock.slide(False, force=True)
+            elif dock.auto_hide_active and not dock.underMouse():
+                dock.hide_timer.start()
 
     def apply_settings(self):
-        save_cfg(self.cfg)
+        if self.master is not None:
+            self.master.apply_settings()
+            return True
+        if not save_cfg_or_warn(self.cfg):
+            return False
         set_autostart(self.cfg["autostart"])
-        self.shown = True
-        self.tab_mode = False
-        self.reload()
+        taskbar_ok = (self.taskbar_manager is None
+                      or self.taskbar_manager.set_enabled(self.cfg.get("taskbar_autohide", False)))
+        for dock in self.docks:
+            dock.shown = True
+            dock.tab_mode = False
+            dock.reload()
+        if not taskbar_ok:
+            QMessageBox.warning(None, APP, "Windows görev çubuğu otomatik gizleme durumu değiştirilemedi.")
+        return True
 
 class MediaBalloon(QWidget):
     M = 14
@@ -2663,7 +2696,8 @@ class MediaBalloon(QWidget):
         self.update()
 
     def place(self, gpos):
-        g = QApplication.primaryScreen().geometry()
+        screen = QApplication.screenAt(gpos) or QApplication.primaryScreen()
+        g = screen.geometry()
         x = max(g.left(), min(gpos.x() - self.width() // 2, g.right() - self.width()))
         y = max(g.top(), min(gpos.y(), g.bottom() - self.height()))
         self.move(x, y)
@@ -2914,7 +2948,8 @@ class MediaPanel(QWidget):
     def open_at(self, gpos):
         self.refresh_audio()
         self.set_sessions(self.dock.watcher.sessions)
-        g = QApplication.primaryScreen().geometry()
+        screen = QApplication.screenAt(gpos) or QApplication.primaryScreen()
+        g = screen.geometry()
         x = max(g.left(), min(gpos.x() - self.width() // 2, g.right() - self.width()))
         y = max(g.top(), min(gpos.y(), g.bottom() - self.height()))
         self.move(x, y)
@@ -3241,377 +3276,8 @@ class MediaPanel(QWidget):
         self.dock.panel_hide.start()
 
 # ======================================================================
-#  Güncelleme denetimi / otomatik güncelleme (GitHub releases)
-# ======================================================================
-UPDATE_REPO = "msdemir79/DuckDock"
-_NO_WINDOW = 0x08000000
-_DETACHED = 0x00000008
-
-
-def gh_token():
-    """GitHub token'ı Git Credential Manager'dan sessizce alınır; saklanmaz, loglanmaz."""
-    try:
-        env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never")
-        p = subprocess.run(["git", "credential", "fill"],
-                           input="protocol=https\nhost=github.com\n\n",
-                           capture_output=True, text=True, timeout=20,
-                           creationflags=_NO_WINDOW, env=env)
-        for line in p.stdout.splitlines():
-            if line.startswith("password="):
-                return line[len("password="):].strip()
-    except Exception:
-        pass
-    return None
-
-
-def ver_tuple(s):
-    return tuple(int(x) for x in re.findall(r"\d+", s or "")[:4])
-
-
-def fetch_latest_release(token):
-    req = urllib.request.Request(
-        f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest",
-        headers={"Authorization": f"Bearer {token}",
-                 "Accept": "application/vnd.github+json",
-                 "User-Agent": f"{APP}-{APP_VERSION}"})
-    with urllib.request.urlopen(req, timeout=20) as r:
-        return json.loads(r.read().decode("utf-8"))
-
-
-class _DropAuthOnRedirect(urllib.request.HTTPRedirectHandler):
-    """GitHub varlık indirmesi imzalı bir CDN adresine yönlenir; Authorization başlığı oraya gitmemeli
-    (hem token sızar hem de CDN 400/403 verir)."""
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        new = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if new is not None and (urllib.parse.urlparse(newurl).netloc
-                                != urllib.parse.urlparse(req.full_url).netloc):
-            new.headers.pop("Authorization", None)
-            new.unredirected_hdrs.pop("Authorization", None)
-        return new
-
-
-def download_update(asset, token, dest, progress=None):
-    req = urllib.request.Request(
-        asset["url"],
-        headers={"Authorization": f"Bearer {token}",
-                 "Accept": "application/octet-stream",
-                 "User-Agent": f"{APP}-{APP_VERSION}"})
-    h = hashlib.sha256()
-    done, total = 0, int(asset.get("size") or 0)
-    opener = urllib.request.build_opener(_DropAuthOnRedirect)
-    with opener.open(req, timeout=180) as r, open(dest, "wb") as f:
-        while True:
-            chunk = r.read(262144)
-            if not chunk:
-                break
-            f.write(chunk)
-            h.update(chunk)
-            done += len(chunk)
-            if progress:
-                progress(done, total)
-    dig = asset.get("digest") or ""
-    if dig.startswith("sha256:") and h.hexdigest() != dig[7:]:
-        raise ValueError("İndirilen dosya doğrulanamadı (SHA-256 uyuşmuyor).")
-    if total and done != total:
-        raise ValueError("İndirme eksik tamamlandı.")
-    return dest
-
-
-def launch_installer(path):
-    """Uygulama kapandıktan sonra sessiz kurulum + yeniden başlatma (detached cmd)."""
-    exe = sys.executable if getattr(sys, "frozen", False) else ""
-    bat = os.path.join(tempfile.gettempdir(), "duckdock_update.bat")
-    lines = ["@echo off", "chcp 65001 >nul", "timeout /t 2 /nobreak >nul",
-             f'"{path}" /SILENT /NORESTART']
-    if exe:
-        lines.append(f'start "" "{exe}"')
-    Path(bat).write_bytes(("\r\n".join(lines) + "\r\n").encode("utf-8"))
-    subprocess.Popen(["cmd", "/c", bat], creationflags=_NO_WINDOW | _DETACHED)
-
-
-class UpdateChecker(QObject):
-    result = Signal(dict)
-    failed = Signal(str)
-    progress = Signal(int, int)
-    ready = Signal(str)
-
-    def __init__(self, cfg):
-        super().__init__()
-        self.cfg = cfg
-        self.busy = False
-        self.pending = None
-        self._tok = None
-
-    def check(self):
-        if self.busy:
-            return
-        self.busy = True
-        threading.Thread(target=self._check, daemon=True).start()
-
-    def _check(self):
-        try:
-            self._tok = gh_token()
-            if not self._tok:
-                self.failed.emit("noauth")
-                return
-            rel = fetch_latest_release(self._tok)
-            tag = rel.get("tag_name") or ""
-            asset = next((a for a in rel.get("assets", [])
-                          if (a.get("name") or "").endswith(".exe")), None)
-            self.result.emit({"tag": tag, "newer": ver_tuple(tag) > ver_tuple(APP_VERSION),
-                              "asset": asset, "notes": rel.get("body") or ""})
-        except Exception as ex:
-            self.failed.emit(str(ex))
-        finally:
-            self.busy = False
-
-    def download(self, rel):
-        if self.busy or not rel.get("asset"):
-            return
-        self.busy = True
-        self.pending = rel
-        threading.Thread(target=self._download, args=(rel,), daemon=True).start()
-
-    def _download(self, rel):
-        try:
-            safe_tag = re.sub(r"[^0-9A-Za-z._-]", "_", str(rel["tag"]))[:40]
-            dest = os.path.join(tempfile.gettempdir(), f"DuckDock-Setup-{safe_tag}.exe")
-            download_update(rel["asset"], self._tok, dest,
-                            lambda d, t: self.progress.emit(d, t))
-            self.ready.emit(dest)
-        except Exception as ex:
-            self.failed.emit(str(ex))
-        finally:
-            self.busy = False
-
-
-# ======================================================================
 #  Ayarlar penceresi
 # ======================================================================
-NAV_GLYPHS = ["", "", "", "", ""]
-ROW_GLYPHS = {"up": ("", "↑"), "down": ("", "↓"), "del": ("", "✕")}
-
-_icon_family = None
-
-
-def icon_family():
-    global _icon_family
-    if _icon_family is None:
-        fams = QFontDatabase.families()
-        _icon_family = next((f for f in ("Segoe Fluent Icons", "Segoe MDL2 Assets")
-                             if f in fams), "")
-    return _icon_family
-
-
-def glyph_pix(ch, color, size=16):
-    pm = QPixmap(size, size)
-    pm.fill(Qt.transparent)
-    p = QPainter(pm)
-    p.setRenderHint(QPainter.Antialiasing)
-    f = QFont(icon_family())
-    f.setPixelSize(size)
-    p.setFont(f)
-    p.setPen(QColor(color))
-    p.drawText(pm.rect(), Qt.AlignCenter, ch)
-    p.end()
-    return pm
-
-
-def _mix(a, b, t):
-    ca, cb = QColor(a), QColor(b)
-    return QColor(round(ca.red() + (cb.red() - ca.red()) * t),
-                  round(ca.green() + (cb.green() - ca.green()) * t),
-                  round(ca.blue() + (cb.blue() - ca.blue()) * t)).name()
-
-
-def fluent_palette(dark):
-    if dark:
-        P = dict(bg="#202020", nav="#1c1c1c", card="#2b2b2b", border="#3d3d3d", text="#ffffff",
-                 sub="#b8b8b8", accent="#4cc2ff", accent_hover="#6ccbff", accent_text="#000000",
-                 control="#333333", hover="#3c3c3c", sel="#404040", track="#6b6b6b")
-    else:
-        P = dict(bg="#f3f3f3", nav="#eeeeee", card="#ffffff", border="#e0e0e0", text="#1a1a1a",
-                 sub="#616161", accent="#0067c0", accent_hover="#1975c5", accent_text="#ffffff",
-                 control="#fdfdfd", hover="#f3f3f3", sel="#e6e6e6", track="#c8c8c8")
-    P["card_hover"] = _mix(P["card"], P["hover"], 0.6)
-    P["pill"] = _mix(P["nav"], P["accent"], 0.16)
-    P["pill_hover"] = _mix(P["nav"], P["accent"], 0.09)
-    return P
-
-
-def fluent_qss(P):
-    fam = icon_family()
-    icon_font = f"font-family: '{fam}';" if fam else ""
-    return f"""
-QDialog {{ background: {P['bg']}; }}
-QLabel {{ color: {P['text']}; font-family: 'Segoe UI Variable Text','Segoe UI'; font-size: 13px;
-         background: transparent; }}
-QLabel#title {{ font-size: 26px; font-weight: 600;
-               font-family: 'Segoe UI Variable Display','Segoe UI Semibold','Segoe UI'; }}
-QLabel#sub {{ color: {P['sub']}; font-size: 12px; }}
-QLabel#section {{ font-size: 14px; font-weight: 600; padding-top: 8px; }}
-QLabel#navhead {{ font-size: 15px; font-weight: 600; }}
-QWidget#navpanel {{ background: {P['nav']}; border-right: 1px solid {P['border']}; }}
-QWidget#navheadbox {{ background: {P['nav']}; }}
-QWidget#page {{ background: {P['bg']}; }}
-QWidget#ctlbox {{ background: transparent; }}
-QFrame#card {{ background: {P['card']}; border: none; border-radius: 8px; }}
-QFrame#card:hover {{ background: {P['card_hover']}; }}
-QWidget#row {{ background: transparent; border-radius: 6px; }}
-QWidget#row:hover {{ background: {P['hover']}; }}
-QListWidget#nav {{ background: transparent; border: none; padding: 4px 8px; outline: 0;
-                  font-size: 13px; }}
-QListWidget#nav::item {{ color: {P['text']}; padding: 9px 12px; border-radius: 6px; margin: 2px 0; }}
-QListWidget#nav::item:hover {{ background: {P['pill_hover']}; }}
-QListWidget#nav::item:selected {{ background: {P['pill']}; color: {P['text']}; }}
-QListWidget#itemlist {{ background: transparent; border: none; color: {P['text']}; outline: 0; }}
-QListWidget#itemlist::item {{ border-radius: 6px; }}
-QListWidget#itemlist::item:hover {{ background: {P['hover']}; }}
-QListWidget#itemlist::item:selected {{ background: {P['sel']}; }}
-QPushButton {{ background: {P['control']}; color: {P['text']}; border: 1px solid {P['border']};
-              border-radius: 5px; padding: 6px 16px; font-size: 13px; }}
-QPushButton:hover {{ background: {P['hover']}; }}
-QPushButton:pressed {{ background: {P['sel']}; }}
-QPushButton:disabled {{ color: {P['sub']}; }}
-QPushButton#accent {{ background: {P['accent']}; color: {P['accent_text']}; border: 1px solid {P['accent']}; }}
-QPushButton#accent:hover {{ background: {P['accent_hover']}; }}
-QPushButton#icon {{ background: transparent; border: none; border-radius: 6px; padding: 6px 9px;
-                   color: {P['sub']}; {icon_font} font-size: 14px; }}
-QPushButton#icon:hover {{ background: {P['sel']}; color: {P['text']}; }}
-QPushButton#icon:pressed {{ background: {P['track']}; }}
-QSlider::groove:horizontal {{ height: 4px; background: {P['track']}; border-radius: 2px; }}
-QSlider::sub-page:horizontal {{ background: {P['accent']}; border-radius: 2px; }}
-QSlider::handle:horizontal {{ background: {P['accent']}; width: 12px; height: 12px; margin: -6px 0;
-                             border-radius: 8px; border: 2px solid {P['card']}; }}
-QComboBox {{ background: {P['control']}; color: {P['text']}; border: 1px solid {P['border']};
-            border-radius: 5px; padding: 5px 12px; min-width: 210px; }}
-QComboBox:hover {{ background: {P['hover']}; }}
-QComboBox::drop-down {{ border: none; width: 24px; }}
-QComboBox QAbstractItemView {{ background: {P['card']}; color: {P['text']}; border: 1px solid {P['border']};
-                              selection-background-color: {P['sel']}; selection-color: {P['text']};
-                              outline: 0; padding: 4px; }}
-QLineEdit {{ background: {P['control']}; color: {P['text']}; border: 1px solid {P['border']};
-            border-bottom: 2px solid {P['border']}; border-radius: 5px; padding: 6px 10px;
-            min-width: 280px; selection-background-color: {P['accent']}; }}
-QLineEdit:focus {{ border-bottom: 2px solid {P['accent']}; }}
-QScrollArea {{ background: transparent; border: none; }}
-QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
-QScrollBar::handle:vertical {{ background: {P['track']}; border-radius: 3px; min-height: 30px; }}
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
-QMenu {{ background: {P['card']}; color: {P['text']}; border: 1px solid {P['border']};
-        border-radius: 6px; padding: 4px; }}
-QMenu::item {{ padding: 6px 22px; border-radius: 4px; }}
-QMenu::item:selected {{ background: {P['sel']}; }}
-"""
-
-
-class Toggle(QAbstractButton):
-    """WinUI tarzı açma/kapama anahtarı."""
-
-    def __init__(self, checked, P):
-        super().__init__()
-        self.P = P
-        self.setCheckable(True)
-        self.setChecked(checked)
-        self.setFixedSize(44, 22)
-        self.setCursor(Qt.PointingHandCursor)
-        self._k = 1.0 if checked else 0.0
-        self._anim = QPropertyAnimation(self, b"knob", self)
-        self._anim.setDuration(120)
-        self.toggled.connect(self._go)
-
-    def _go(self, on):
-        self._anim.stop()
-        self._anim.setEndValue(1.0 if on else 0.0)
-        self._anim.start()
-
-    def _get(self):
-        return self._k
-
-    def _set(self, v):
-        self._k = v
-        self.update()
-
-    knob = Property(float, _get, _set)
-
-    def paintEvent(self, e):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        r = QRectF(1, 1, self.width() - 2, self.height() - 2)
-        acc = QColor(self.P["accent"])
-        if self._k > 0.5:
-            p.setPen(Qt.NoPen)
-            p.setBrush(acc)
-        else:
-            p.setPen(QPen(QColor(self.P["sub"]), 1))
-            p.setBrush(Qt.NoBrush)
-        p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
-        d = 12
-        x = 6 + self._k * (self.width() - 12 - d)
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor(self.P["accent_text"]) if self._k > 0.5 else QColor(self.P["sub"]))
-        p.drawEllipse(QRectF(x, (self.height() - d) / 2, d, d))
-
-
-class Ghost(QWidget):
-    """Pencere görüntüsünü ikon↔pencere dikdörtgeni arasında ölçekleyip solduran efekt katmanı."""
-
-    _live = set()   # Python referansı yoksa GC animasyonu bitirmeden siler
-
-    def __init__(self, pm, src, dst, grow, mid=None, done=None):
-        super().__init__(None)
-        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
-                            | Qt.WindowDoesNotAcceptFocus)
-        self.setAttribute(Qt.WA_TranslucentBackground)
-        self.setAttribute(Qt.WA_ShowWithoutActivating)
-        self.pm = QPixmap.fromImage(pm) if isinstance(pm, QImage) else pm
-        self.src, self.dst, self.grow = QRectF(src), QRectF(dst), grow
-        self.mid, self.done = mid, done
-        self._mid_done = False
-        self.t = 0.0
-        u = self.src.united(self.dst).toRect().adjusted(-8, -8, 8, 8)
-        self.setGeometry(u)
-        self.timer = QTimer(self)
-        self.timer.setInterval(16)
-        self.timer.timeout.connect(self._step)
-        Ghost._live.add(self)
-        self.timer.start()
-        self.show()
-
-    def _step(self):
-        self.t += 16 / 240.0
-        if self.mid and not self._mid_done and self.t >= 0.45:
-            self._mid_done = True
-            self.mid()
-        if self.t >= 1.0:
-            self.timer.stop()
-            self.hide()
-            Ghost._live.discard(self)
-            if self.done:
-                self.done()
-            self.deleteLater()
-            return
-        self.update()
-
-    def paintEvent(self, e):
-        k = min(1.0, self.t)
-        k = k * k * (3 - 2 * k)
-        a, b = self.src, self.dst
-        r = QRectF(a.left() + (b.left() - a.left()) * k,
-                   a.top() + (b.top() - a.top()) * k,
-                   a.width() + (b.width() - a.width()) * k,
-                   a.height() + (b.height() - a.height()) * k)
-        p = QPainter(self)
-        p.setRenderHint(QPainter.SmoothPixmapTransform)
-        p.setOpacity(1.0 - k)
-        loc = r.translated(-self.x(), -self.y())
-        path = QPainterPath()
-        path.addRoundedRect(loc, 10, 10)
-        p.setClipPath(path)
-        p.drawPixmap(loc, self.pm, QRectF(self.pm.rect()))
-
-
 class SettingsDialog(QDialog):
     PAGES = ["Öğeler", "Görünüm", "Davranış", "Bilgi ve Medya", "Hakkında"]
     THEMES = [("Otomatik (sistem temasını izle)", "auto"), ("Açık", "light"),
@@ -3692,7 +3358,8 @@ class SettingsDialog(QDialog):
         for cb in (self.cmb_theme, self.cmb_gear):
             cb.currentIndexChanged.connect(lambda _=0: self.schedule())
         for t in (self.t_labels, self.t_hide, self.t_reserve, self.t_quick, self.t_windows,
-                  self.t_start, self.t_media, self.t_vol, self.t_bat, self.t_clock,
+                  self.t_start, self.t_taskbar_hide, self.t_update, self.t_media,
+                  self.t_vol, self.t_bat, self.t_clock,
                   self.t_cpu, self.t_ram, self.t_temp, self.t_fan):
             t.toggled.connect(lambda _=False: self.schedule())
         self.ed_url.editingFinished.connect(self.schedule)
@@ -3884,7 +3551,14 @@ class SettingsDialog(QDialog):
         self.t_start = Toggle(c["autostart"], self.P)
         v.addWidget(self.card("Windows ile başlat", f"Oturum açınca {APP} otomatik çalışır.",
                               self.t_start))
+        self.t_taskbar_hide = Toggle(c.get("taskbar_autohide", False), self.P)
+        v.addWidget(self.card("Windows görev çubuğunu otomatik gizle",
+                              "DuckDock çalışırken görev çubuğunu gizler; uygulama kapanınca önceki "
+                              "durum geri yüklenir.", self.t_taskbar_hide))
         self.t_update = Toggle(c.get("update_check", True), self.P)
+        self.t_update.setEnabled(not self.dock.no_update_this_run)
+        if self.dock.no_update_this_run:
+            self.t_update.setToolTip("--no-update bu çalıştırma için güncelleme denetimini kapattı.")
         v.addWidget(self.card("Güncelleme denetimi",
                               "Açılışta ve 24 saatte bir GitHub'daki son sürüm denetlenir. "
                               "GitHub oturumu Git Credential Manager'dan sessizce alınır.",
@@ -3942,8 +3616,53 @@ class SettingsDialog(QDialog):
         v.addWidget(self.card("Hakkında"))
         v.addWidget(ic)
         v.addWidget(lbl)
+        export_button = QPushButton("Ayarları dışa aktar…")
+        export_button.clicked.connect(self.export_settings)
+        v.addWidget(export_button)
+        import_button = QPushButton("Ayarları içe aktar…")
+        import_button.clicked.connect(self.import_settings)
+        v.addWidget(import_button)
         v.addStretch()
         return w
+
+    def export_settings(self):
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Ayarları dışa aktar", "DuckDock-settings.json", "JSON dosyaları (*.json)")
+        if not path:
+            return
+        try:
+            config_store.export_config(path, self.dock.cfg)
+        except (OSError, ValueError) as ex:
+            QMessageBox.warning(self, APP, f"Ayarlar dışa aktarılamadı:\n{ex}")
+            return
+        QMessageBox.information(self, APP, "Ayarlar dışa aktarıldı.")
+
+    def import_settings(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Ayarları içe aktar", "", "JSON dosyaları (*.json)")
+        if not path:
+            return
+        answer = QMessageBox.question(
+            self, APP,
+            "İçe aktarılan ayarlar mevcut ayarların yerini alacak. Devam edilsin?",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if answer != QMessageBox.Yes:
+            return
+        try:
+            imported = config_store.import_config(path)
+        except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as ex:
+            QMessageBox.warning(self, APP, f"Ayarlar içe aktarılamadı:\n{ex}")
+            return
+
+        old_cfg = dict(self.dock.cfg)
+        self._apply_timer.stop()
+        self.dock.cfg.clear()
+        self.dock.cfg.update(imported)
+        if not self.dock.apply_settings():
+            self.dock.cfg.clear()
+            self.dock.cfg.update(old_cfg)
+            return
+        self.accept()
 
     # ---------- öğe listesi ----------
     def refresh(self, sel=None):
@@ -4043,7 +3762,9 @@ class SettingsDialog(QDialog):
         c["show_quick"] = self.t_quick.isChecked()
         c["show_windows"] = self.t_windows.isChecked()
         c["autostart"] = self.t_start.isChecked()
-        c["update_check"] = self.t_update.isChecked()
+        c["taskbar_autohide"] = self.t_taskbar_hide.isChecked()
+        if not self.dock.no_update_this_run:
+            c["update_check"] = self.t_update.isChecked()
         c["update_auto"] = self.t_update_auto.isChecked()
         c["show_media"] = self.t_media.isChecked()
         c["show_cpu"] = self.t_cpu.isChecked()
@@ -4082,47 +3803,116 @@ def install_crash_log():
     threading.excepthook = lambda a: write(a.exc_type, a.exc_value, a.exc_traceback)
 
 
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description="DuckDock")
+    parser.add_argument("--reset", action="store_true",
+                        help="Remove saved DuckDock settings before startup")
+    parser.add_argument("--no-update", action="store_true",
+                        help="Skip automatic and manual update checks for this run")
+    return parser.parse_args(argv)
+
+
 def main():
     install_crash_log()
+    args = parse_args()
+    if args.reset:
+        reset_config()
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     app.setApplicationName(APP)
     app.setWindowIcon(app_icon())
 
-    had_legacy = migrate_legacy()
+    had_legacy = False if args.reset else migrate_legacy()
     lock = QLockFile(os.path.join(tempfile.gettempdir(), APP.lower() + ".lock"))
     lock.setStaleLockTime(0)
     if not lock.tryLock(100):
         sys.exit(0)  # zaten çalışıyor
 
     cfg = load_cfg()
+    taskbar_manager = TaskbarAutoHide()
+    app.aboutToQuit.connect(taskbar_manager.restore)
     if had_legacy and not cfg["autostart"]:
         cfg["autostart"] = True
-        save_cfg(cfg)
-    dock = Dock(cfg)
-    dock.show()
-    if cfg["autohide"]:
-        QTimer.singleShot(1500, lambda: dock.slide(False))
+        save_cfg_or_warn(cfg)
+    primary = app.primaryScreen()
+    dock = Dock(cfg, primary, taskbar_manager=taskbar_manager, no_update=args.no_update)
+    docks = dock.docks
+    for screen in app.screens():
+        if screen == primary:
+            continue
+        docks.append(Dock(cfg, screen, master=dock, no_update=args.no_update))
+    for instance in docks:
+        instance.show()
+        if instance.auto_hide_active:
+            QTimer.singleShot(1500, lambda d=instance: d.slide(False))
+    taskbar_ok = taskbar_manager.set_enabled(cfg.get("taskbar_autohide", False))
+
+    def reconcile_screens(*_):
+        screens = list(app.screens())
+        if not screens:
+            return
+        current_primary = app.primaryScreen() or screens[0]
+        if dock.screen != current_primary:
+            dock.remove_appbar()
+            dock.screen = current_primary
+        for instance in list(docks[1:]):
+            if instance.screen not in screens or instance.screen == dock.screen:
+                instance.remove_appbar()
+                instance.hide()
+                if instance.mirror_timer:
+                    instance.mirror_timer.stop()
+                docks.remove(instance)
+                instance.deleteLater()
+        for screen in screens:
+            if not any(instance.screen == screen for instance in docks):
+                instance = Dock(cfg, screen, master=dock, no_update=args.no_update)
+                docks.append(instance)
+                instance.show()
+                if instance.auto_hide_active:
+                    QTimer.singleShot(1500, lambda d=instance: d.slide(False))
+        for instance in docks:
+            instance.relayout()
+            instance.sync_from_master(force=True)
+
+    app.screenAdded.connect(lambda *_: QTimer.singleShot(500, reconcile_screens))
+    app.screenRemoved.connect(lambda *_: QTimer.singleShot(500, reconcile_screens))
+    fullscreen = query_fullscreen_state()
+    if fullscreen is not None:
+        for instance in docks:
+            instance.set_fullscreen_active(fullscreen)
 
     tray = QSystemTrayIcon(app_icon(), app)
     tray.setToolTip(APP)
     menu = QMenu()
-    menu.addAction("Dock'u göster", lambda: dock.slide(True))
+    def show_docks():
+        for instance in docks:
+            instance.slide(True)
+
+    menu.addAction("Dock'u göster", show_docks)
     menu.addAction("Uygulama ekle…", dock.pick_app)
     menu.addAction("Klasör ekle…", dock.pick_folder)
     menu.addAction("Ayarlar…", dock.open_settings)
     act_install = menu.addAction("Yeni sürümü kur", lambda: start_install())
     act_install.setVisible(False)
-    menu.addAction("Güncellemeleri denetle", lambda: manual_check())
+    act_update = menu.addAction("Güncellemeleri denetle", lambda: manual_check())
+    act_update.setEnabled(not args.no_update)
     menu.addSeparator()
     menu.addAction("Çıkış", app.quit)
     tray.setContextMenu(menu)
     tray.show()
+    if config_store.config_warning():
+        tray.showMessage(APP, config_store.config_warning(),
+                         QSystemTrayIcon.Warning, 8000)
+    if not taskbar_ok:
+        tray.showMessage(APP, "Windows görev çubuğu otomatik gizleme durumu değiştirilemedi.",
+                         QSystemTrayIcon.Warning, 6000)
 
     updater = UpdateChecker(cfg)
     state = {"manual": False}
 
     def manual_check():
+        if args.no_update:
+            return
         state["manual"] = True
         updater.check()
 
@@ -4132,7 +3922,16 @@ def main():
 
     def on_result(res):
         manual, state["manual"] = state["manual"], False
-        if res["newer"] and res["asset"]:
+        if res["newer"] and not res["asset"]:
+            updater.pending = None
+            act_install.setVisible(False)
+            msg = (f"Yeni sürüm bulundu: {res['tag']}, ancak indirilebilir Windows "
+                   "kurulum dosyası henüz yayımlanmamış.")
+            if manual:
+                QMessageBox.information(None, APP, msg)
+            else:
+                tray.showMessage(APP, msg, QSystemTrayIcon.Information, 6000)
+        elif res["newer"] and res["asset"]:
             updater.pending = res
             act_install.setText(f"Yeni sürümü kur ({res['tag']})")
             act_install.setVisible(True)
@@ -4181,7 +3980,6 @@ def main():
     def install_now(path):
         launch_installer(path)
         tray.hide()
-        dock.remove_appbar()
         app.quit()
 
     updater.result.connect(on_result)
@@ -4189,15 +3987,19 @@ def main():
     updater.progress.connect(on_progress)
     updater.ready.connect(on_ready)
 
-    if cfg["update_check"]:
+    if cfg["update_check"] and not args.no_update:
         QTimer.singleShot(8000, lambda: cfg["update_check"] and updater.check())
         daily = QTimer(app)
         daily.setInterval(24 * 3600 * 1000)
         daily.timeout.connect(lambda: cfg["update_check"] and updater.check())
         daily.start()
 
+    def cleanup():
+        for instance in docks:
+            instance.remove_appbar()
+
+    app.aboutToQuit.connect(cleanup)
     code = app.exec()
-    dock.remove_appbar()
     lock.unlock()
     sys.exit(code)
 
