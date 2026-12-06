@@ -1,5 +1,6 @@
 """DuckDock - Windows için üst orta dock + görev çubuğu. Hafif: sadece QtWidgets, boşta CPU ~%0."""
 import sys, os, json, math, tempfile, time, subprocess, re, threading, urllib.request, hashlib
+import urllib.parse, traceback
 from pathlib import Path
 
 from PySide6.QtCore import (Qt, QTimer, QRectF, QPointF, QPropertyAnimation, QEasingCurve,
@@ -16,7 +17,7 @@ from PySide6.QtWidgets import (QApplication, QWidget, QMenu, QFileDialog, QDialo
                                QGraphicsDropShadowEffect)
 
 APP = "DuckDock"
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.2.1"
 LEGACY_APP = "TopDock"
 CFG_DIR = Path(os.environ.get("APPDATA", str(Path.home()))) / APP
 CFG_FILE = CFG_DIR / "settings.json"
@@ -584,6 +585,7 @@ class SensorReader:
         self.fan = None
         self._busy = False
         self._acpi_next = 0.0
+        self._acpi_wait = 60.0
 
     def refresh(self, url):
         if self._busy:
@@ -594,6 +596,13 @@ class SensorReader:
     def _work(self, url):
         try:
             try:
+                parsed = urllib.parse.urlsplit(str(url))
+                if parsed.scheme not in ("http", "https") or not parsed.hostname:
+                    return
+                parsed.port
+            except ValueError:
+                return
+            try:
                 with urllib.request.urlopen(url, timeout=0.8) as r:
                     data = json.loads(r.read().decode("utf-8", "ignore"))
                 self.temp, self.fan = parse_lhm(data)
@@ -602,8 +611,9 @@ class SensorReader:
                 pass
             self.fan = None
             if time.monotonic() >= self._acpi_next:      # dakikada bir yedek yöntemi dene
-                self._acpi_next = time.monotonic() + 60
                 self.temp = acpi_temp()
+                self._acpi_next = time.monotonic() + self._acpi_wait
+                self._acpi_wait = 60.0 if self.temp is not None else min(self._acpi_wait * 2, 86400.0)
         finally:
             self._busy = False
 
@@ -666,7 +676,7 @@ class MediaWatcher:
                             props = await c.try_get_media_properties_async()
                         except Exception:
                             continue
-                        sid = getattr(c, "session_id", "") or ""
+                        sid = self._sid(c)
                         try:
                             playing = int(c.get_playback_info().playback_status) == 4
                         except Exception:
@@ -699,6 +709,11 @@ class MediaWatcher:
                 except Exception:
                     pass
             await asyncio.sleep(1.5)
+
+    @staticmethod
+    def _sid(c):
+        """SMTC oturumunun kimliği: session_id yok; uygulama kimliği (AUMID) kullanılır."""
+        return (getattr(c, "session_id", "") or getattr(c, "source_app_user_model_id", "") or "")
 
     def _ordered_sessions(self):
         """Çalan oturumlar önce, kendi içinde en son güncellenen önce (bayat PLAYING oturumları alta düşer)."""
@@ -747,7 +762,7 @@ class MediaWatcher:
             s = None
             if sid:
                 for c in lst:
-                    if (getattr(c, "session_id", "") or "") == sid:
+                    if self._sid(c) == sid:
                         s = c
                         break
             if s is None:
@@ -928,6 +943,7 @@ def window_rect(hwnd):
         class R(ctypes.Structure):
             _fields_ = [("l", ctypes.c_long), ("t", ctypes.c_long),
                         ("r", ctypes.c_long), ("b", ctypes.c_long)]
+        u = ctypes.windll.user32
         r = R()
         u.GetWindowRect.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
         if not u.GetWindowRect(hwnd, ctypes.byref(r)):
@@ -1793,6 +1809,8 @@ class Dock(QWidget):
             return
         self._win_sig = sig
         self.fg_hwnd = fg
+        for h in [h for h in self.fx_cache if h not in titles]:   # kapanmış pencerelerin önbelleği
+            del self.fx_cache[h]
         self.win_titles = titles
         self.item_hw = item_hw
         self.win_groups = groups
@@ -2401,7 +2419,10 @@ class Dock(QWidget):
     def fx_minimize(self, hwnd, ci):
         pm, wr = grab_window(hwnd), window_rect(hwnd)
         if pm is not None and wr is not None:
-            self.fx_cache[hwnd] = pm
+            small = pm.scaledToWidth(640, Qt.SmoothTransformation) if pm.width() > 640 else pm
+            self.fx_cache[hwnd] = small
+            while len(self.fx_cache) > 12:                      # en eskiyi at
+                self.fx_cache.pop(next(iter(self.fx_cache)))
             Ghost(pm, wr, self._icon_grect(ci), False)
         else:
             self.bounce(ci)
@@ -3230,10 +3251,11 @@ _DETACHED = 0x00000008
 def gh_token():
     """GitHub token'ı Git Credential Manager'dan sessizce alınır; saklanmaz, loglanmaz."""
     try:
+        env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never")
         p = subprocess.run(["git", "credential", "fill"],
                            input="protocol=https\nhost=github.com\n\n",
                            capture_output=True, text=True, timeout=20,
-                           creationflags=_NO_WINDOW)
+                           creationflags=_NO_WINDOW, env=env)
         for line in p.stdout.splitlines():
             if line.startswith("password="):
                 return line[len("password="):].strip()
@@ -3256,6 +3278,19 @@ def fetch_latest_release(token):
         return json.loads(r.read().decode("utf-8"))
 
 
+class _DropAuthOnRedirect(urllib.request.HTTPRedirectHandler):
+    """GitHub varlık indirmesi imzalı bir CDN adresine yönlenir; Authorization başlığı oraya gitmemeli
+    (hem token sızar hem de CDN 400/403 verir)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None and (urllib.parse.urlparse(newurl).netloc
+                                != urllib.parse.urlparse(req.full_url).netloc):
+            new.headers.pop("Authorization", None)
+            new.unredirected_hdrs.pop("Authorization", None)
+        return new
+
+
 def download_update(asset, token, dest, progress=None):
     req = urllib.request.Request(
         asset["url"],
@@ -3264,7 +3299,8 @@ def download_update(asset, token, dest, progress=None):
                  "User-Agent": f"{APP}-{APP_VERSION}"})
     h = hashlib.sha256()
     done, total = 0, int(asset.get("size") or 0)
-    with urllib.request.urlopen(req, timeout=180) as r, open(dest, "wb") as f:
+    opener = urllib.request.build_opener(_DropAuthOnRedirect)
+    with opener.open(req, timeout=180) as r, open(dest, "wb") as f:
         while True:
             chunk = r.read(262144)
             if not chunk:
@@ -3286,10 +3322,11 @@ def launch_installer(path):
     """Uygulama kapandıktan sonra sessiz kurulum + yeniden başlatma (detached cmd)."""
     exe = sys.executable if getattr(sys, "frozen", False) else ""
     bat = os.path.join(tempfile.gettempdir(), "duckdock_update.bat")
-    lines = ["@echo off", "timeout /t 2 /nobreak >nul", f'"{path}" /SILENT /NORESTART']
+    lines = ["@echo off", "chcp 65001 >nul", "timeout /t 2 /nobreak >nul",
+             f'"{path}" /SILENT /NORESTART']
     if exe:
         lines.append(f'start "" "{exe}"')
-    Path(bat).write_text("\r\n".join(lines) + "\r\n", encoding="mbcs")
+    Path(bat).write_bytes(("\r\n".join(lines) + "\r\n").encode("utf-8"))
     subprocess.Popen(["cmd", "/c", bat], creationflags=_NO_WINDOW | _DETACHED)
 
 
@@ -3338,7 +3375,8 @@ class UpdateChecker(QObject):
 
     def _download(self, rel):
         try:
-            dest = os.path.join(tempfile.gettempdir(), f"DuckDock-Setup-{rel['tag']}.exe")
+            safe_tag = re.sub(r"[^0-9A-Za-z._-]", "_", str(rel["tag"]))[:40]
+            dest = os.path.join(tempfile.gettempdir(), f"DuckDock-Setup-{safe_tag}.exe")
             download_update(rel["asset"], self._tok, dest,
                             lambda d, t: self.progress.emit(d, t))
             self.ready.emit(dest)
@@ -4025,7 +4063,27 @@ def app_icon():
     return QIcon(str(base / "assets" / "duckdock.ico"))
 
 
+def install_crash_log():
+    """Yakalanmamış hataları %APPDATA%\\DuckDock\\duckdock.log dosyasına yazar (konsolsuz exe'de aksi halde kaybolur)."""
+    log = CFG_DIR / "duckdock.log"
+
+    def write(et, ev, tb):
+        try:
+            CFG_DIR.mkdir(parents=True, exist_ok=True)
+            if log.exists() and log.stat().st_size > 512 * 1024:
+                log.replace(log.with_suffix(".log.old"))
+            with open(log, "a", encoding="utf-8") as f:
+                f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + APP_VERSION + "\n"
+                        + "".join(traceback.format_exception(et, ev, tb)) + "\n")
+        except Exception:
+            pass
+
+    sys.excepthook = write
+    threading.excepthook = lambda a: write(a.exc_type, a.exc_value, a.exc_traceback)
+
+
 def main():
+    install_crash_log()
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     app.setApplicationName(APP)
@@ -4075,6 +4133,7 @@ def main():
     def on_result(res):
         manual, state["manual"] = state["manual"], False
         if res["newer"] and res["asset"]:
+            updater.pending = res
             act_install.setText(f"Yeni sürümü kur ({res['tag']})")
             act_install.setVisible(True)
             if cfg["update_auto"]:
@@ -4099,6 +4158,9 @@ def main():
     def on_failed(msg):
         manual, state["manual"] = state["manual"], False
         if not manual:
+            if msg != "noauth":
+                tray.showMessage(APP, f"Güncelleme başarısız: {msg}"[:200],
+                                 QSystemTrayIcon.Warning, 6000)
             return
         if msg == "noauth":
             QMessageBox.warning(None, APP, "GitHub oturumu bulunamadı.\n"
