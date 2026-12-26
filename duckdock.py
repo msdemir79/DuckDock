@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (QApplication, QWidget, QMenu, QFileDialog, QDialo
                                QGraphicsDropShadowEffect, QCheckBox, QSpinBox)
 
 APP = "DuckDock"
-APP_VERSION = "1.6.0"
+APP_VERSION = "1.7.0"
 LEGACY_APP = "TopDock"
 CFG_DIR = Path(os.environ.get("APPDATA", str(Path.home()))) / APP
 CFG_FILE = CFG_DIR / "settings.json"
@@ -95,6 +95,8 @@ DEFAULTS = {
     "water": {},                # {"day": "yyyy-aa-gg", "n": sayı}
     "prayer_cache": {},         # {"key": [tarih, şehir], "times": {...}}
     "widget_pos": None,         # masaüstü widget konumu [x, y]
+    "module_bar": True,         # alt dock üstündeki modül şeridi
+    "module_layout": 0,         # modül sırası (0-2; + düğmesi döndürür)
 }
 
 
@@ -1441,6 +1443,7 @@ class Dock(QWidget):
 
         self.panel = None
         self.notch = None
+        self.module_bar = None
         self.panel_hide = QTimer(self)
         self.panel_hide.setSingleShot(True)
         self.panel_hide.setInterval(350)
@@ -1774,6 +1777,29 @@ class Dock(QWidget):
             return
         self.poll_windows()
         self.poll_sys()
+        self.sync_module_bar()
+
+    def sync_module_bar(self):
+        """Alt dock modül şeridini göster/gizle ve konumlandır."""
+        try:
+            want = bool(self.cfg.get("module_bar", True) and self.at_bottom() and self.isVisible())
+            if not want:
+                if self.module_bar is not None and self.module_bar.isVisible():
+                    self.module_bar.hide()
+                return
+            if self.module_bar is None:
+                self.module_bar = ModuleBar(self)
+            mb = self.module_bar
+            g = QApplication.primaryScreen().geometry()
+            x = g.x() + (g.width() - mb.width()) // 2
+            y = self.y() + int(self.bar_top()) - mb.height() - 10
+            mb.move(x, y)
+            if not mb.isVisible():
+                mb.show()
+            mb.raise_()
+            mb.update()
+        except Exception:
+            ducklog.log_exc("sync_module_bar")
 
     def sync_services(self):
         if self.cfg["show_media"]:
@@ -1931,6 +1957,7 @@ class Dock(QWidget):
 
     def reposition(self):
         self.move(self.target_pos(self.shown))
+        self.sync_module_bar()
 
     def update_appbar(self, force=False):
         """'Ekranda yer ayır' açıksa üstte yer ayırır (otomatik gizleme açıkken ayrılmaz)."""
@@ -2715,6 +2742,7 @@ class Dock(QWidget):
         self.tab_mode = False
         self.reload()
         self.set_mode(self.cfg.get("ui_mode", "dock") == "notch")
+        self.sync_module_bar()
 
     # ---------- notch (üst çentik) ----------
     def notch_on(self):
@@ -2756,6 +2784,7 @@ class Dock(QWidget):
             self.reposition()
             self.update_appbar(force=True)
             self.update()
+        self.sync_module_bar()
 
     def open_notch(self):
         """Notch modundayken paneli sabitlenmiş olarak açar."""
@@ -2766,6 +2795,277 @@ class Dock(QWidget):
     def hotkey_pin(self):
         if self.notch is not None and self.notch.isVisible():
             self.notch.toggle_pin()
+
+class ModuleBar(QWidget):
+    """Alt dock üstündeki modül şeridi: noktalı saat, mini çalar, pil halkası, CPU/RAM."""
+    W, H = 620, 82
+    LAYOUTS = (("music", "bat", "stats"), ("stats", "music", "bat"),
+               ("bat", "stats", "music"))
+    SLOT_X0 = 170
+    WIDTHS = {"music": 216, "bat": 52, "stats": 146}
+    DIGITS = {
+        "0": ("111", "101", "101", "101", "111"),
+        "1": ("010", "110", "010", "010", "111"),
+        "2": ("111", "001", "111", "100", "111"),
+        "3": ("111", "001", "111", "001", "111"),
+        "4": ("101", "101", "111", "001", "001"),
+        "5": ("111", "100", "111", "001", "111"),
+        "6": ("111", "100", "111", "101", "111"),
+        "7": ("111", "001", "001", "001", "001"),
+        "8": ("111", "101", "111", "101", "111"),
+        "9": ("111", "101", "111", "001", "111"),
+    }
+
+    def __init__(self, dock):
+        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
+                         | Qt.WindowDoesNotAcceptFocus)
+        self.dock = dock
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setMouseTracking(True)
+        self.setFixedSize(self.W, self.H)
+        self.hover = None
+        self.press = None
+        self.sfont = QFont(dock.sfont)
+        self.mfont = QFont(dock.sfont)
+        self.mfont.setBold(True)
+        self.mfont.setPointSizeF(9.0)
+        self.clock = QTimer(self)
+        self.clock.setInterval(1000)
+        self.clock.timeout.connect(self.update)
+        self.clock.start()
+
+    def _layout(self):
+        idx = int(self.dock.cfg.get("module_layout", 0)) % len(self.LAYOUTS)
+        R = {}
+        x = float(self.SLOT_X0)
+        for name in self.LAYOUTS[idx]:
+            R[name] = QRectF(x, 12, self.WIDTHS[name], 58)
+            x += self.WIDTHS[name] + 12
+        R["grid"] = QRectF(14, 14, 16, 16)
+        R["plus"] = QRectF(9, 46, 26, 26)
+        R["clock"] = QRectF(40, 12, 122, 58)
+        m = R["music"]
+        R["m_cover"] = QRectF(m.x(), m.y() + 2, 46, 46)
+        R["m_title"] = QRectF(m.x() + 54, m.y() - 1, m.width() - 54, 16)
+        R["m_artist"] = QRectF(m.x() + 54, m.y() + 14, m.width() - 54, 13)
+        R["m_prev"] = QRectF(m.x() + 54, m.y() + 30, 22, 22)
+        R["m_play"] = QRectF(m.x() + 78, m.y() + 27, 26, 26)
+        R["m_next"] = QRectF(m.x() + 106, m.y() + 30, 22, 22)
+        st = R["stats"]
+        R["cpu"] = QRectF(st.x(), st.y(), 74, st.height())
+        R["ram"] = QRectF(st.x() + 80, st.y(), 66, st.height())
+        return R
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        base, dark = self.dock.colors()
+        fg = QColor(255, 255, 255) if dark else QColor(30, 30, 30)
+        dim = QColor(fg)
+        dim.setAlpha(140)
+        bg = QColor(base)
+        bg.setAlpha(240)
+        p.setPen(QPen(QColor(255, 255, 255, 48) if dark else QColor(0, 0, 0, 36), 1))
+        p.setBrush(bg)
+        p.drawRoundedRect(QRectF(0, 0, self.W, self.H), 24, 24)
+        R = self._layout()
+        p.setPen(Qt.NoPen)
+        p.setBrush(dim)
+        for gy in range(3):
+            for gx in range(3):
+                p.drawEllipse(QPointF(R["grid"].x() + 4 + gx * 5, R["grid"].y() + 4 + gy * 5), 1.5, 1.5)
+        pr = R["plus"]
+        hot_plus = self.hover == ("plus", None)
+        p.setPen(QPen(QColor(fg.red(), fg.green(), fg.blue(), 160), 1.4))
+        p.setBrush(QColor(fg.red(), fg.green(), fg.blue(), 44 if hot_plus else 18))
+        p.drawEllipse(pr)
+        pen = QPen(fg, 1.6)
+        pen.setCapStyle(Qt.RoundCap)
+        p.setPen(pen)
+        p.drawLine(QPointF(pr.center().x() - 4, pr.center().y()), QPointF(pr.center().x() + 4, pr.center().y()))
+        p.drawLine(QPointF(pr.center().x(), pr.center().y() - 4), QPointF(pr.center().x(), pr.center().y() + 4))
+        self._paint_clock(p, R["clock"], fg)
+        self._paint_music_module(p, R, fg, dim)
+        self._paint_bat_module(p, R["bat"], fg)
+        self._paint_stats(p, R, fg, dim)
+
+    def _paint_clock(self, p, r, fg):
+        text = QDateTime.currentDateTime().toString("HH:mm")
+        cell = 7.5
+        y0 = r.center().y() - (5 * cell) / 2.0
+        x = r.x() + 2
+        p.setPen(Qt.NoPen)
+        p.setBrush(fg)
+        for ch in text:
+            if ch == ":":
+                for rr in (1.5, 3.5):
+                    p.drawEllipse(QPointF(x + 3, y0 + rr * cell), 2.0, 2.0)
+                x += 7
+            else:
+                pat = self.DIGITS.get(ch)
+                if pat:
+                    for rr in range(5):
+                        for cc in range(3):
+                            if pat[rr][cc] == "1":
+                                p.drawEllipse(QPointF(x + cc * cell + cell / 2,
+                                                      y0 + rr * cell + cell / 2), 2.2, 2.2)
+                x += 3 * cell + 5
+
+    def _paint_music_module(self, p, R, fg, dim):
+        info = self.dock.media_info
+        pix = self.dock.media_pix
+        m = R["music"]
+        p.setPen(QPen(QColor(fg.red(), fg.green(), fg.blue(), 40), 1))
+        p.setBrush(QColor(fg.red(), fg.green(), fg.blue(), 16))
+        p.drawRoundedRect(m, 12, 12)
+        cov = R["m_cover"]
+        if info.get("has") and pix is not None:
+            path = QPainterPath()
+            path.addRoundedRect(cov, 8, 8)
+            p.save()
+            p.setClipPath(path)
+            p.drawPixmap(cov, pix, QRectF(pix.rect()))
+            p.restore()
+        else:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(fg.red(), fg.green(), fg.blue(), 34))
+            p.drawRoundedRect(cov, 8, 8)
+            p.setFont(self.dock.tfont)
+            p.setPen(dim)
+            p.drawText(cov, Qt.AlignCenter, "♪")
+        p.setFont(self.mfont)
+        p.setPen(fg)
+        tt = QFontMetrics(self.mfont).elidedText(info.get("title") or "Çalan yok",
+                                                     Qt.ElideRight, int(R["m_title"].width()))
+        p.drawText(R["m_title"], Qt.AlignLeft | Qt.AlignVCenter, tt)
+        p.setFont(self.sfont)
+        p.setPen(dim)
+        aa = QFontMetrics(self.sfont).elidedText(info.get("artist") or "",
+                                                     Qt.ElideRight, int(R["m_artist"].width()))
+        p.drawText(R["m_artist"], Qt.AlignLeft | Qt.AlignVCenter, aa)
+        for nm in ("prev", "play", "next"):
+            rr = R["m_" + nm]
+            if self.hover == ("mbtn", nm):
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(fg.red(), fg.green(), fg.blue(), 30))
+                p.drawEllipse(rr.center(), 12, 12)
+            kind = ("pause" if info.get("playing") else "play") if nm == "play" else nm
+            draw_media_btn(p, kind, rr, fg)
+
+    def _paint_bat_module(self, p, r, fg):
+        cx, cy = r.center().x(), r.center().y()
+        bat = self.dock.bat
+        pct = bat[0] if bat else None
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor(255, 255, 255, 42), 5))
+        p.drawEllipse(QPointF(cx, cy), 21, 21)
+        if pct is not None:
+            col = QColor("#4ade80") if pct > 20 else QColor("#f87171")
+            pen = QPen(col, 5)
+            pen.setCapStyle(Qt.RoundCap)
+            p.setPen(pen)
+            p.drawArc(QRectF(cx - 21, cy - 21, 42, 42), 90 * 16,
+                      int(-360 * 16 * max(0, min(100, pct)) / 100.0))
+        p.setFont(self.mfont)
+        p.setPen(fg)
+        p.drawText(QRectF(cx - 20, cy - 10, 40, 20), Qt.AlignCenter,
+                   "–" if pct is None else str(pct))
+        if bat and bat[1]:
+            p.setFont(self.sfont)
+            p.setPen(QColor("#facc15"))
+            p.drawText(QRectF(cx - 20, cy + 22, 40, 12), Qt.AlignCenter, "⚡")
+
+    @staticmethod
+    def _load_word(pct):
+        if pct is None:
+            return "—"
+        if pct < 35:
+            return "Rahat"
+        if pct < 65:
+            return "Orta"
+        if pct < 85:
+            return "Meşgul"
+        return "Yüksek"
+
+    def _paint_stats(self, p, R, fg, dim):
+        for key, label, col in (("cpu", "CPU", "#38bdf8"), ("ram", "RAM", "#a78bfa")):
+            r = R[key]
+            pct = self.dock.cpu_pct if key == "cpu" else self.dock.ram_pct
+            c = QColor(col)
+            p.setPen(Qt.NoPen)
+            p.setBrush(c)
+            p.drawEllipse(QPointF(r.x() + 3, r.y() + 6), 2.2, 2.2)
+            p.setFont(self.sfont)
+            p.setPen(dim)
+            p.drawText(QRectF(r.x() + 8, r.y(), r.width() - 8, 12),
+                       Qt.AlignLeft | Qt.AlignVCenter, label)
+            p.setFont(self.mfont)
+            p.setPen(fg)
+            p.drawText(QRectF(r.x(), r.y() + 10, r.width(), 18),
+                       Qt.AlignLeft | Qt.AlignVCenter,
+                       "–" if pct is None else f"%{pct}")
+            p.setFont(self.sfont)
+            p.setPen(dim)
+            p.drawText(QRectF(r.x(), r.y() + 27, r.width(), 12),
+                       Qt.AlignLeft | Qt.AlignVCenter, self._load_word(pct))
+            bar = QRectF(r.x(), r.y() + 41, r.width(), 4)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(fg.red(), fg.green(), fg.blue(), 40))
+            p.drawRoundedRect(bar, 2, 2)
+            v = 0.0 if pct is None else max(0.0, min(100.0, pct)) / 100.0
+            p.setBrush(c)
+            p.drawRoundedRect(QRectF(bar.x(), bar.y(), max(2.0, bar.width() * v), bar.height()), 2, 2)
+            n = 8
+            sw = 5.5
+            gap = (r.width() - n * sw) / (n - 1) if n > 1 else 0
+            fill = int(round(v * n))
+            for i in range(n):
+                p.setPen(Qt.NoPen)
+                p.setBrush(c if i < fill else QColor(fg.red(), fg.green(), fg.blue(), 40))
+                p.drawRoundedRect(QRectF(r.x() + i * (sw + gap), r.y() + 48, sw, 5.5), 1.4, 1.4)
+
+    def _hit(self, pos):
+        R = self._layout()
+        for nm in ("prev", "play", "next"):
+            if R["m_" + nm].adjusted(-3, -3, 3, 3).contains(pos):
+                return ("mbtn", nm)
+        if R["plus"].adjusted(-2, -2, 2, 2).contains(pos):
+            return ("plus", None)
+        return (None, None)
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self.press = self._hit(e.position())
+
+    def mouseMoveEvent(self, e):
+        h = self._hit(e.position())
+        if h != self.hover:
+            self.hover = h
+            self.update()
+        self.setCursor(Qt.PointingHandCursor if h != (None, None) else Qt.ArrowCursor)
+
+    def mouseReleaseEvent(self, e):
+        if e.button() != Qt.LeftButton:
+            return
+        h, self.press = self.press, None
+        if h is None or h != self._hit(e.position()):
+            return
+        kind, arg = h
+        if kind == "mbtn":
+            self.dock.info_click(arg)
+            self.update()
+        elif kind == "plus":
+            c = self.dock.cfg
+            c["module_layout"] = (int(c.get("module_layout", 0)) + 1) % len(self.LAYOUTS)
+            save_cfg(c)
+            self.hover = None
+            self.update()
+
+    def leaveEvent(self, e):
+        self.hover = None
+        self.update()
+
 
 class MediaBalloon(QWidget):
     M = 14
@@ -5287,7 +5587,7 @@ class SettingsDialog(QDialog):
         self.ed_url.editingFinished.connect(self.schedule)
         self.ed_city.editingFinished.connect(self.schedule)
         for nt in (self.t_notch, self.t_ndock, self.t_widget, self.t_eyes, self.t_hover,
-                   self.t_fullscreen):
+                   self.t_fullscreen, self.t_modbar):
             nt.toggled.connect(lambda _=False: self.schedule())
         for b in self.tab_boxes.values():
             b.toggled.connect(lambda _=False: self.schedule())
@@ -5475,6 +5775,11 @@ class SettingsDialog(QDialog):
         v.addWidget(self.card("Üzerine gelince aç",
                               "Kapalıysa çentik yalnızca tıklayınca açılır. Ctrl+Alt+N sabitler.",
                               self.t_hover))
+        self.t_modbar = Toggle(c.get("module_bar", True), self.P)
+        v.addWidget(self.card("Modül çubuğu",
+                              "Alt dock'un üstünde saat, müzik, pil ve CPU/RAM modülleri; "
+                              "＋ düğmesi modüllerin sırasını değiştirir.",
+                              self.t_modbar))
         self.ed_city = duckextra.CityCombo(c.get("prayer_city", "Istanbul"))
         v.addWidget(self.card("Şehir (Ezan Vakti ve Hava Durumu)",
                               "Listeden seçin ya da yazmaya başlayın", self.ed_city))
@@ -5788,6 +6093,7 @@ class SettingsDialog(QDialog):
         c["desktop_widget"] = self.t_widget.isChecked()
         c["notch_eyes"] = self.t_eyes.isChecked()
         c["notch_hover_open"] = self.t_hover.isChecked()
+        c["module_bar"] = self.t_modbar.isChecked()
         c["hidden_tabs"] = [pid for pid, b in self.tab_boxes.items() if not b.isChecked()]
         c["water_goal"] = self.sp_water_goal.value()
         c["remind_water"] = self.sp_remind_water.value()

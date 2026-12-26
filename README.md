@@ -6,10 +6,10 @@
 
 <p align="center">
   <strong>Windows 10/11 için üst çentik + macOS tarzı dock.</strong><br>
-  Sürüm 1.6.0 · PySide6 · Tek geliştirici: <a href="https://github.com/msdemir79">msdemir79</a> · Depo: <a href="https://github.com/msdemir79/DuckDock">msdemir79/DuckDock</a>
+  Sürüm 1.7.0 · PySide6 · Tek geliştirici: <a href="https://github.com/msdemir79">msdemir79</a> · Depo: <a href="https://github.com/msdemir79/DuckDock">msdemir79/DuckDock</a>
 </p>
 
-DuckDock, ekranın üst ortasında duran üst çentiği macOS tarzı bir alt dock ile birleştiren PySide6 tabanlı bir Windows 10/11 uygulamasıdır. Boştayken ekranın üst ortasında yalnızca gözleri, saati ve çalan şarkının notunu gösteren kompakt bir hap olarak durur; üzerine gelince ya da tıklayınca sekmeli panele açılır. Alttaki dock'tan uygulamalarınızı başlatabilir, açık pencereleri görebilir; pencereleri genie animasyonuyla küçültüp geri yükleyebilirsiniz. Ana Sayfa panosu, canlı hava efektleri, ayrıntılı Sistem ekranı, masaüstü widget'ı, hatırlatıcılar, `Ctrl+Shift+Space` not/pano paneli ve sekiz sayfalık tek ayar merkezi günlük kullanımı tamamlar.
+DuckDock, ekranın üst ortasında duran üst çentiği macOS tarzı bir alt dock ile birleştiren PySide6 tabanlı bir Windows 10/11 uygulamasıdır. Boştayken ekranın üst ortasında yalnızca gözleri, saati ve çalan şarkının notunu gösteren kompakt bir hap olarak durur; üzerine gelince ya da tıklayınca sekmeli panele açılır. Alttaki dock'tan uygulamalarınızı başlatabilir, açık pencereleri görebilir; pencereleri genie animasyonuyla küçültüp geri yükleyebilirsiniz. Ana Sayfa panosu, canlı hava efektleri, ayrıntılı Sistem ekranı, modül çubuğu, masaüstü widget'ı, hatırlatıcılar, `Ctrl+Shift+Space` not/pano paneli ve sekiz sayfalık tek ayar merkezi günlük kullanımı tamamlar.
 
 Hesap, abonelik ya da bulut senkronizasyonu gerekmez. Ayar, not ve raf bilgileri bilgisayarınızda kalır; yalnızca şarkı sözleri, hava durumu, namaz vakitleri ve güncelleme denetimi için internet kullanılır (bkz. [Gizlilik](#gizlilik)).
 
@@ -141,10 +141,25 @@ Kartın gradyanı da duruma göre değişir (ör. Açık'ta parlak mavi, Fırtı
 - Çalan medya kartı; ses düzeyi ve aygıt paneli
 - Görev çubuğu davranışı: simgeye tıklayınca pencereyi öne getirme veya simge durumuna küçültme
 - Pencere küçültme, geri yükleme ve kapatmada genie animasyonu; küçültmede dock ikonu zıplar (bkz. [Genie animasyonu](#genie-animasyonu))
+- Dock'un hemen üstünde modül çubuğu: noktalı saat, müzik, pil ve CPU/RAM (bkz. [Modül çubuğu](#modül-çubuğu))
 
 Dock, **Karolar + medya kartı** ya da **Klasik (düz ikonlar)** görünümünde kullanılabilir. Tema otomatik (Windows açık/koyu modu), açık, koyu veya özel renk olabilir. İkon boyutu, büyütme oranı, saydamlık, köşe yuvarlaklığı ve ad etiketleri **Ayarlar > Görünüm**'den değiştirilir. Dock'a uygulama, klasör veya hazır kabuk öğeleri (Bu Bilgisayar, Denetim Masası…) eklemek için **Ayarlar > Öğeler**'i ya da sistem tepsisi menüsündeki **Uygulama ekle… / Klasör ekle…** seçeneklerini kullanabilirsiniz. Otomatik gizleme, hızlı işlemler, çalışan pencereler, çark düğmesi ve güncelleme gibi dock davranışları **Ayarlar > Dock** sayfasındadır.
 
 **Klasik dock modu:** Çentik Modu kapatıldığında DuckDock ekranın üstünde tek parça bir dock/üst bar olarak çalışır. Sistem tepsisi menüsündeki **Çentik Modu** anahtarı ya da **Ayarlar > Çentik > Çentik Modu** ile modlar arasında geçebilirsiniz. Alt dock, **Ayarlar > Çentik > Alt Dock** ile ayrıca kapatılabilir.
+
+### Modül çubuğu
+
+Çentik modunda alt dock açıkken dock'un hemen üstünde, ekranın ortasında 620×82 px'lik yuvarlatılmış bir şerit görünür. Yalnızca çentik modunda ve **Alt Dock** açıkken gösterilir; **dock modunda** veya Alt Dock kapalıyken gizlenir. **Ayarlar > Çentik > Modül çubuğu** anahtarıyla kapatılabilir.
+
+Soldan sağa içerik:
+
+- **3×3 nokta simgesi ve + düğmesi:** Nokta simgesi dekoratiftir. Altındaki `+` düğmesi her tıklamada üç düzen arasında sırayı döndürür: `[Müzik · Pil · CPU/RAM]` → `[CPU/RAM · Müzik · Pil]` → `[Pil · CPU/RAM · Müzik]`. Seçilen sıra `module_layout` ayarında kalıcı olarak saklanır.
+- **Noktalı piksel saat:** 3×5 nokta matrisli rakamlarla `HH:mm` biçiminde saati gösterir.
+- **Müzik modülü:** Kapak, başlık/sanatçı ve önceki / oynat-duraklat / sonraki düğmeleri. Düğmeler tıklanabilir.
+- **Pil halkası:** Doluluk yüzdesini halka olarak gösterir; şarjdayken `⚡` simgesi çıkar, pil yoksa `–` görünür.
+- **CPU ve RAM blokları:** Yüzde değeri, durum sözcüğü (`Rahat`, `Orta`, `Meşgul`, `Yüksek`), ince bir çubuk ve 8 küçük kareden oluşan dolgu göstergesi.
+
+Çubuğun sırası `module_layout` (0–2), açık/kapalı durumu `module_bar` ayarıyla `settings.json` içinde tutulur.
 
 ### Genie animasyonu
 
@@ -204,7 +219,7 @@ Tüm uygulama ayarları tek yerde toplandı: **Ayarlar** penceresi. Pencereye si
 | --- | --- |
 | **Öğeler** | Dock'ta görünecek öğeler: uygulama, klasör ve hazır kabuk öğeleri ekleme; sıralama ve kaldırma. |
 | **Görünüm** | Tema (otomatik / açık / koyu / özel renk), dock görünümü, ikon boyutu, büyütme oranı, saydamlık, köşe yuvarlaklığı ve ad etiketleri. |
-| **Çentik** | Çentik Modu, Alt Dock, Masaüstü Widget'ı, Notch Gözleri, Üzerine gelince aç, şehir ve Çentikte görünen sekmeler (Sistem, Su, Namaz, Hava, Raf, Takvim; Ana Sayfa ve Müzik her zaman görünür). |
+| **Çentik** | Çentik Modu, Alt Dock, Masaüstü Widget'ı, Notch Gözleri, Üzerine gelince aç, Modül çubuğu, şehir ve Çentikte görünen sekmeler (Sistem, Su, Namaz, Hava, Raf, Takvim; Ana Sayfa ve Müzik her zaman görünür). |
 | **Dock** | Otomatik gizle, ekranda yer ayır, hızlı işlemler, çalışan pencereler, ayarlar (çark) düğmesi, Windows ile başlat, güncelleme denetimi ve otomatik güncelleme. |
 | **Hatırlatıcılar** | Günlük su hedefi (1–16 bardak), su hatırlatma aralığı (`0` = kapalı), namaz vaktine kadar uyarı (`0` = kapalı) ve tam ekran uygulamalarda gizlenme. |
 | **Bilgi ve Medya** | Dock bilgi şeridinin görünürlüğü (medya, ses, pil, saat, CPU, RAM, sıcaklık, fan) ve sensör sunucusu adresi. |
@@ -212,7 +227,7 @@ Tüm uygulama ayarları tek yerde toplandı: **Ayarlar** penceresi. Pencereye si
 | **Hakkında** | Sürüm bilgisi ve ayar dosyası yolu. |
 
 - `Ctrl+Shift+Space` komut paneli ayar içermez; yalnızca **Notlar** ve **Pano** sekmelerini gösterir. Hatırlatıcı, şehir ve sekme ayarları artık yalnızca **Ayarlar** penceresindedir.
-- Tüm ayar anahtarları `duckdock.py` içindeki `DEFAULTS` sözlüğünde varsayılanlarıyla tanımlıdır; `hidden_tabs`, `water_goal`, `remind_water`, `remind_prayer`, `hide_fullscreen`, `desktop_widget`, `notch_dock`, `note`, `water`, `prayer_cache` ve `widget_pos` burada yer alır. Eski sürümlerden kalan ölü `cfg_version` anahtarı yüklenirken atılır.
+- Tüm ayar anahtarları `duckdock.py` içindeki `DEFAULTS` sözlüğünde varsayılanlarıyla tanımlıdır; `hidden_tabs`, `module_bar`, `module_layout`, `water_goal`, `remind_water`, `remind_prayer`, `hide_fullscreen`, `desktop_widget`, `notch_dock`, `note`, `water`, `prayer_cache` ve `widget_pos` burada yer alır. Eski sürümlerden kalan ölü `cfg_version` anahtarı yüklenirken atılır.
 
 ## Ekran Görüntüleri
 
@@ -280,7 +295,7 @@ Ayarlar penceresinin sayfaları ve içerikleri [Tek ayar merkezi](#tek-ayar-merk
 
 | Dosya | Görevi |
 | --- | --- |
-| `duckdock.py` | Ana uygulama: Dock, çentik (Notch), masaüstü widget'ı, ayarlar penceresi, güncelleme denetimi. |
+| `duckdock.py` | Ana uygulama: Dock, çentik (Notch), modül çubuğu, masaüstü widget'ı, ayarlar penceresi, güncelleme denetimi. |
 | `duckextra.py` | Notlar ve pano paneli, hatırlatıcılar, canlı çentik ve ekolayzır, tam ekran gizlenme. |
 | `duckweather.py` | Hava kartı gradyanları ve animasyonlu hava efektleri (`weather_style`, `paint_weather_effect`). |
 | `ducksys.py` | Sistem bilgileri: bellek, disk, çalışma süresi, süreç sayısı ve ağ hızı (`NetMeter`, `ctypes` + `GetIfTable`). |
@@ -363,7 +378,7 @@ DuckDock tek geliştirici tarafından sürdürülüyor; hata bildirimleri, öner
 | **Faz 0 — Toparlanma** | Tamamlandı (1.4.0) | Kaldırılan özelliklerin temizliği, atomik ayar kaydı ve yedekleme, dönen günlük ve global hata yakalayıcı, Ayarlar > Tanılama, README ve CHANGELOG. |
 | **Faz 1 — Modülerleştirme ve testler** | Devam ediyor | 1.5.0'da hava (`duckweather.py`), sistem (`ducksys.py`) ve genie (`duckfx.py`) ayrı modüllere çıkarıldı; `duckdock.py`'nin kalanının bölünmesi, otomatik testler ve duman testleri planlanıyor. |
 | **Faz 2 — Ayar merkezi ve bildirimler** | Kısmen tamamlandı (1.5.0) | Tek ayar merkezi sekiz sayfayla tamamlandı; bildirimlerin iyileştirilmesi planlanıyor. |
-| **Faz 3 — Yeni özellikler** | Devam ediyor | 1.5.0'da hava efektleri, zengin sistem ekranı ve genie animasyonu; 1.6.0'da Ana Sayfa ile yenilenen Namaz ve Hava sayfaları eklendi; yeni sekmeler ve entegrasyonlar planlanıyor. |
+| **Faz 3 — Yeni özellikler** | Devam ediyor | 1.5.0'da hava efektleri, zengin sistem ekranı ve genie animasyonu; 1.6.0'da Ana Sayfa ile yenilenen Namaz ve Hava sayfaları; 1.7.0'da modül çubuğu eklendi; yeni sekmeler ve entegrasyonlar planlanıyor. |
 
 ---
 

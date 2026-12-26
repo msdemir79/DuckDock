@@ -2,6 +2,17 @@
 
 DuckDock'un önemli değişiklikleri bu dosyada tutulur. Sürümler `MAJOR.MINOR.PATCH` biçimini izler; tarihler ISO 8601 (YYYY-AA-GG) düzenindedir. En yeni sürüm en üsttedir.
 
+## [1.7.0] - 2026-12-27
+
+**Modül çubuğu: dock üstünde saat, müzik, pil ve CPU/RAM şeridi**
+
+### Eklenenler
+
+- **Modül çubuğu:** Çentik modunda alt dock açıkken dock'un hemen üstünde ortalanmış 620×82 px'lik yuvarlak şerit. İçinde 3×3 nokta simgesi + `+` düğmesi, noktalı piksel saat (`HH:mm`), müzik modülü (kapak, başlık/sanatçı, önceki / oynat-duraklat / sonraki), pil halkası (yüzde; şarjdayken `⚡`, pil yoksa `–`) ve CPU/RAM blokları (yüzde, `Rahat`/`Orta`/`Meşgul`/`Yüksek`, ince çubuk, 8 karelik dolgu) bulunur. Yalnızca çentik modunda ve Alt Dock açıkken görünür; dock modunda gizlenir.
+- **`+` ile sıra değiştirme:** Her tıklama üç düzeni döndürür: `[Müzik · Pil · CPU/RAM]` → `[CPU/RAM · Müzik · Pil]` → `[Pil · CPU/RAM · Müzik]`. Seçilen sıra `module_layout` ayarında kalıcı tutulur; müzik düğmeleri tıklanabilir.
+- **Ayar anahtarları:** `Ayarlar > Çentik > Modül çubuğu` anahtarı (`module_bar`) eklendi; kapatınca çubuk gizlenir. `DEFAULTS` sözlüğüne `module_bar` (`True`) ve `module_layout` (`0`) eklendi.
+- **Sürüm:** `APP_VERSION` ve `installer.iss` 1.7.0'a yükseltildi.
+
 ## [1.6.0] - 2026-12-27
 
 **Ana Sayfa panosu, yenilenen Namaz ve Hava sayfaları**
