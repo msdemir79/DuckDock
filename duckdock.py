@@ -1,22 +1,23 @@
-"""DuckDock - Windows için üst orta dock + görev çubuğu. Hafif: sadece QtWidgets, boşta CPU ~%0."""
-import sys, os, json, math, tempfile, time, subprocess, re, threading, urllib.request, hashlib
+"""DuckDock - Windows için çentik, üst orta dock + görev çubuğu. Hafif, boşta CPU ~%0."""
+import sys, os, json, math, random, tempfile, time, subprocess, re, threading, urllib.request, hashlib
+import ctypes
 from pathlib import Path
 
 from PySide6.QtCore import (Qt, QTimer, QRectF, QPointF, QPropertyAnimation, QEasingCurve,
                             QFileInfo, QLockFile, QSize, QPoint, QStandardPaths, Property,
-                            QDateTime, QLocale, QUrl, QObject, Signal)
+                            QDateTime, QLocale, QUrl, QObject, Signal, QAbstractNativeEventFilter)
 from PySide6.QtGui import (QPainter, QColor, QPixmap, QIcon, QPen, QFont, QFontMetrics,
                            QPolygonF, QPainterPath, QFontDatabase, QImage, qGray,
-                           QLinearGradient, QDesktopServices)
+                           QLinearGradient, QDesktopServices, QCursor)
 from PySide6.QtWidgets import (QApplication, QWidget, QMenu, QFileDialog, QDialog,
                                QVBoxLayout, QHBoxLayout, QListWidget, QPushButton,
                                QSlider, QLabel, QColorDialog, QComboBox, QAbstractButton,
                                QStackedWidget, QScrollArea, QFrame, QLineEdit,
                                QFileIconProvider, QMessageBox, QSystemTrayIcon, QListWidgetItem,
-                               QGraphicsDropShadowEffect)
+                               QGraphicsDropShadowEffect, QInputDialog)
 
 APP = "DuckDock"
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
 LEGACY_APP = "TopDock"
 CFG_DIR = Path(os.environ.get("APPDATA", str(Path.home()))) / APP
 CFG_FILE = CFG_DIR / "settings.json"
@@ -72,6 +73,13 @@ DEFAULTS = {
     "update_check": True,   # açılışta + 24 saatte bir GitHub release denetimi
     "update_auto": True,    # yeni sürümü indirip sessizce kur (uygulama yeniden başlar)
     "items": [],            # [{"path": ..., "name": ...}]
+    "ui_mode": "notch",      # dock | notch (üst çentik)
+    "notch_eyes": True,     # boşta hapın içinde göz animasyonu
+    "notch_hover_open": True,   # üzerine gelince açılsın (kapalıysa tıklayınca açılır)
+    "tasks": [],
+    "shelf": [],
+    "prayer_city": "Istanbul",
+    "ai_api_key": "",            # [{"text": ..., "done": ...}] notch görev sayfası
 }
 
 
@@ -671,6 +679,13 @@ class MediaWatcher:
                             playing = int(c.get_playback_info().playback_status) == 4
                         except Exception:
                             playing = False
+                        pos_sec, dur_sec = 0.0, 0.0
+                        try:
+                            tl = c.get_timeline_properties()
+                            pos_sec = tl.position.total_seconds()
+                            dur_sec = tl.end_time.total_seconds()
+                        except Exception:
+                            pass
                         tkey = (sid, props.title, props.artist)
                         thumb = self._thumb_cache.get(tkey)
                         if thumb is None:
@@ -678,7 +693,7 @@ class MediaWatcher:
                             if thumb is not None:
                                 self._thumb_cache[tkey] = thumb
                         sessions.append({"sid": sid, "title": props.title or "",
-                                         "artist": props.artist or "", "playing": playing,
+                                         "artist": props.artist or "", "playing": playing, "pos": pos_sec, "dur": dur_sec,
                                          "thumb": thumb,
                                          "app": getattr(c, "source_app_user_model_id", "") or ""})
                     keep = {(s["sid"], s["title"], s["artist"]) for s in sessions}
@@ -692,7 +707,7 @@ class MediaWatcher:
                     if sessions:
                         s0 = sessions[0]
                         self.info = {"has": True, "title": s0["title"], "artist": s0["artist"],
-                                     "playing": s0["playing"], "thumb": s0["thumb"],
+                                     "playing": s0["playing"], "pos": s0.get("pos", 0.0), "thumb": s0["thumb"],
                                      "sid": s0["sid"], "app": s0["app"], "ver": self._ver}
                     else:
                         self.info = {"has": False}
@@ -929,6 +944,7 @@ def window_rect(hwnd):
             _fields_ = [("l", ctypes.c_long), ("t", ctypes.c_long),
                         ("r", ctypes.c_long), ("b", ctypes.c_long)]
         r = R()
+        u = ctypes.windll.user32
         u.GetWindowRect.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
         if not u.GetWindowRect(hwnd, ctypes.byref(r)):
             return None
@@ -1290,6 +1306,10 @@ class Dock(QWidget):
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setMouseTracking(True)
         self.setAcceptDrops(True)
+        self.lyrics = []
+        self.lyrics_key = None
+        self.ask_answer = "Komut yazın: 'ses 40', 'sayaç 10', '25*4=' veya soru sorun."
+        self.setAcceptDrops(True)
 
         self.gear_pix = make_gear_pix()
         self.sysstats = SysStats()
@@ -1368,6 +1388,7 @@ class Dock(QWidget):
         self.balloon_hide.timeout.connect(self.hide_balloon)
 
         self.panel = None
+        self.notch = None
         self.panel_hide = QTimer(self)
         self.panel_hide.setSingleShot(True)
         self.panel_hide.setInterval(350)
@@ -1531,6 +1552,19 @@ class Dock(QWidget):
         self.reposition()
         self.update_appbar()
 
+
+    def at_bottom(self):
+        return bool(self.cfg.get("ui_mode", "notch") == "notch" and self.cfg.get("notch_dock", True))
+
+    def bar_top(self):
+        if self.at_bottom():
+            return self.height() - TOP - (2 * self.pad + self.base)
+        return TOP
+
+    def popup_pos(self, x, bar, h):
+        y = bar.top() - h - 6 if self.at_bottom() else bar.bottom() + 6
+        return self.mapToGlobal(QPoint(int(x), int(y)))
+
     def layout_rects(self):
         n = len(self.cells)
         sizes = [self.sepw if self.cells[i]["t"] == "sep" else self.base * self.scales[i]
@@ -1546,11 +1580,13 @@ class Dock(QWidget):
         else:
             bar_w = 200.0
         # zemin sabit yükseklik; büyüyen ikonlar barın altına taşar (macOS'un üst dock aynası)
-        bar = QRectF((self.W - bar_w) / 2, TOP, bar_w, 2 * self.pad + self.base)
+        bar = QRectF((self.W - bar_w) / 2, self.bar_top(), bar_w, 2 * self.pad + self.base)
         x, rects = bar.left() + self.px, []
         for i in range(n):
             s = sizes[i]
-            rects.append(QRectF(x, TOP + self.pad, s, self.base if self.cells[i]["t"] == "sep" else s))
+            h_ic = self.base if self.cells[i]["t"] == "sep" else s
+            y_ic = self.bar_top() + self.pad + (self.base - h_ic if self.at_bottom() else 0)
+            rects.append(QRectF(x, y_ic, s, h_ic))
             x += s + self.gap
         self.info_x = (bar.left() + self.px + icon_w + self.div) if n else bar.left() + self.px
         self.div_x = bar.left() + self.px + icon_w + self.div / 2
@@ -1564,7 +1600,7 @@ class Dock(QWidget):
         if not n and not self.info_w:
             total = 200
         x = (self.W - total) / 2 + self.px
-        cy = TOP + self.pad + self.base / 2
+        cy = self.bar_top() + self.pad + self.base / 2
         out = []
         for k in self.cells:
             w = self.sepw if k["t"] == "sep" else self.base
@@ -1584,7 +1620,7 @@ class Dock(QWidget):
     def info_parts(self):
         self.layout_rects()
         parts, x = {}, self.info_x
-        y, h = TOP + self.pad, self.base
+        y, h = self.bar_top() + self.pad, self.base
         for key, w in self.info_blocks():
             parts[key] = QRectF(x, y, w, h)
             x += w + self.iblock_gap
@@ -1646,7 +1682,7 @@ class Dock(QWidget):
             self.balloon = MediaBalloon(self)
         self.balloon.set_media(self.media_info, self.media_pix)
         bar, _ = self.layout_rects()
-        self.balloon.place(self.mapToGlobal(QPoint(int(r.center().x()), int(bar.bottom()) + 6)))
+        self.balloon.place(self.popup_pos(r.center().x(), bar, self.balloon.height()))
         self.balloon.show()
         self.balloon.raise_()
 
@@ -1663,7 +1699,7 @@ class Dock(QWidget):
         r = parts.get("media") if anchor == "media" else parts.get("vol")
         bar, _ = self.layout_rects()
         ax = int(r.center().x()) if r else int(bar.center().x())
-        self.panel.open_at(self.mapToGlobal(QPoint(ax, int(bar.bottom()) + 6)))
+        self.panel.open_at(self.popup_pos(ax, bar, self.panel.height()))
         self.balloon_show.stop()
         self.hide_balloon()
 
@@ -1679,7 +1715,8 @@ class Dock(QWidget):
             if d != self.sys_dark:
                 self.sys_dark = d
                 self.update()
-        active = self.shown and self.isVisible()
+        notch_on = self.notch is not None and self.notch.isVisible()
+        active = notch_on or (self.shown and self.isVisible())
         self.watcher.paused = not (active and self.cfg["show_media"])
         if not active:
             return
@@ -1747,6 +1784,8 @@ class Dock(QWidget):
                 if self.panel and self.panel.isVisible():
                     self.panel.set_sessions(self.watcher.sessions)
                 changed = True
+            elif info.get("has") and info.get("pos") != self.media_info.get("pos"):
+                self.media_info = info
         avail = (self.sens.temp is not None, self.sens.fan is not None,
                  self.vol is not None, self.bat is not None,
                  bool(self.media_info.get("has")))
@@ -1832,6 +1871,9 @@ class Dock(QWidget):
     def target_pos(self, show):
         g = QApplication.primaryScreen().geometry()
         x = g.x() + (g.width() - self.width()) // 2
+        if self.at_bottom():
+            a = QApplication.primaryScreen().availableGeometry()
+            return QPoint(x, a.y() + a.height() - self.height())
         y = g.y() if show else g.y() - (self.height() - self.peek_h())
         return QPoint(x, y)
 
@@ -1840,7 +1882,8 @@ class Dock(QWidget):
 
     def update_appbar(self, force=False):
         """'Ekranda yer ayır' açıksa üstte yer ayırır (otomatik gizleme açıkken ayrılmaz)."""
-        want = bool(self.cfg["reserve_space"] and not self.cfg["autohide"])
+        want = bool(self.cfg["reserve_space"] and not self.cfg["autohide"]
+                    and not (self.notch is not None and self.notch.isVisible()))
         try:
             hwnd = int(self.winId())
         except Exception:
@@ -1869,6 +1912,8 @@ class Dock(QWidget):
             pass
 
     def slide(self, show):
+        if not show and self.at_bottom():
+            return
         if not show and (self.menu_open or self.settings_dlg is not None
                          or (self.balloon is not None and self.balloon.isVisible())
                          or (self.panel is not None and self.panel.isVisible())):
@@ -2142,7 +2187,7 @@ class Dock(QWidget):
         sep_col.setAlpha(45)
         if self.cells and self.info_w:               # ikon alanı | bilgi alanı ayırıcısı
             p.setPen(QPen(sep_col, 1))
-            p.drawLine(QPointF(self.div_x, TOP + self.pad + 2), QPointF(self.div_x, TOP + self.pad + self.base - 2))
+            p.drawLine(QPointF(self.div_x, self.bar_top() + self.pad + 2), QPointF(self.div_x, self.bar_top() + self.pad + self.base - 2))
         if not self.cells and not self.info_w:
             p.setPen(QColor(fg.red(), fg.green(), fg.blue(), 170))
             p.drawText(bar, Qt.AlignCenter, "Uygulama sürükle-bırak veya sağ tık ▸ ekle")
@@ -2191,7 +2236,7 @@ class Dock(QWidget):
             if hw:                                    # çalışıyor göstergesi
                 p.setPen(Qt.NoPen)
                 if tiles:
-                    cx, cy = r.center().x(), TOP + 2 * self.pad + self.base - 2.6
+                    cx, cy = r.center().x(), self.bar_top() + 2 * self.pad + self.base - 2.6
                     if active:
                         p.setBrush(QColor(14, 165, 183))
                         p.drawRoundedRect(QRectF(cx - 5, cy - 1.2, 10, 2.4), 1.2, 1.2)
@@ -2200,7 +2245,7 @@ class Dock(QWidget):
                         p.drawEllipse(QPointF(cx, cy), 1.4, 1.4)
                 else:
                     p.setBrush(dot)
-                    cx, cy = r.center().x(), TOP + self.pad - 3.2
+                    cx, cy = r.center().x(), self.bar_top() + self.pad - 3.2
                     if active:
                         p.drawRoundedRect(QRectF(cx - 5, cy - 1.2, 10, 2.4), 1.2, 1.2)
                     else:
@@ -2222,7 +2267,11 @@ class Dock(QWidget):
                 cx = rects[self.hover].center().x()
             x = min(max(cx - w / 2, 2), self.W - w - 2)
             below = rects[self.hover].bottom() if (0 <= self.hover < len(rects)) else bar.bottom()
-            box = QRectF(x, below + 5, w, h)
+            if self.at_bottom():
+                top = rects[self.hover].top() if 0 <= self.hover < len(rects) else bar.top()
+                box = QRectF(x, max(0, top - h - 5), w, h)
+            else:
+                box = QRectF(x, below + 5, w, h)
             p.setPen(QPen(QColor(0, 0, 0, 50), 1) if not dark else Qt.NoPen)
             if red:
                 p.setBrush(QColor(200, 50, 50, 235))
@@ -2614,6 +2663,58 @@ class Dock(QWidget):
         self.shown = True
         self.tab_mode = False
         self.reload()
+        self.set_mode(self.cfg.get("ui_mode", "dock") == "notch")
+
+    # ---------- notch (üst çentik) ----------
+    def notch_on(self):
+        return self.notch is not None and self.notch.isVisible()
+
+    def set_mode(self, notch):
+        if notch and self.cfg.get("notch_dock", True):
+            self.shown, self.tab_mode = True, False
+            self.show()
+            self.reposition()
+            self.update()
+        """'dock' (tam üst çubuk) ile 'notch' (ekran tepesinde kulakçık) arasında geçer."""
+        cur = self.notch_on()
+        act = getattr(self, "_tray_notch_act", None)
+        if act is not None and act.isChecked() != notch:
+            act.blockSignals(True)
+            act.setChecked(notch)
+            act.blockSignals(False)
+        if notch and not cur:
+            if self.notch is None:
+                self.notch = Notch(self)
+            self.hide_balloon()
+            self.hide_panel()
+            self.remove_appbar()
+            if self.at_bottom():
+                self.shown, self.tab_mode = True, False
+                self.show()
+                self.reposition()
+            else:
+                self.hide()
+            self.notch.pinned = False
+            self.notch.set_open(False)
+            self.notch.show()
+        elif not notch and cur:
+            self.notch.hide()
+            self.shown = True
+            self.tab_mode = False
+            self.show()
+            self.reposition()
+            self.update_appbar(force=True)
+            self.update()
+
+    def open_notch(self):
+        """Notch modundayken paneli sabitlenmiş olarak açar."""
+        if self.notch is not None and self.notch.isVisible():
+            self.notch.pinned = True
+            self.notch.set_open(True)
+
+    def hotkey_pin(self):
+        if self.notch is not None and self.notch.isVisible():
+            self.notch.toggle_pin()
 
 class MediaBalloon(QWidget):
     M = 14
@@ -3220,6 +3321,1344 @@ class MediaPanel(QWidget):
         self.dock.panel_hide.start()
 
 # ======================================================================
+#  Notch: üst çentik (boşta hap + gözler, açılınca panel)
+# ======================================================================
+MOD_ALT, MOD_CONTROL, MOD_NOREPEAT = 0x0001, 0x0002, 0x4000
+WM_HOTKEY = 0x0312
+NOTCH_HOTKEY_ID = 0xB00F
+
+
+class _POINT(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+
+class _MSG(ctypes.Structure):
+    _fields_ = [("hwnd", ctypes.c_void_p), ("message", ctypes.c_uint),
+                ("wParam", ctypes.c_ulonglong), ("lParam", ctypes.c_longlong),
+                ("time", ctypes.c_uint), ("pt", _POINT)]
+
+
+class HotkeyFilter(QAbstractNativeEventFilter):
+    """Ctrl+Alt+N: notch'u sabitler / sabiti kaldırır (global kısayol)."""
+
+    def __init__(self, cb):
+        super().__init__()
+        self.cb = cb
+        try:
+            ok = ctypes.windll.user32.RegisterHotKey(
+                None, NOTCH_HOTKEY_ID, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, ord("N"))
+        except Exception:
+            ok = False
+        self.registered = bool(ok)
+
+    def nativeEventFilter(self, event_type, message):
+        try:
+            msg = ctypes.cast(int(message), ctypes.POINTER(_MSG)).contents
+            if msg.message == WM_HOTKEY and int(msg.wParam) == NOTCH_HOTKEY_ID:
+                self.cb()
+        except Exception:
+            pass
+        return False, 0
+
+
+
+
+def sky_name(code):
+    for top, name in ((0, "Açık"), (3, "Bulutlu"), (48, "Sisli"), (67, "Yağmurlu"),
+                      (77, "Karlı"), (82, "Sağanak"), (86, "Karlı")):
+        if code <= top:
+            return name
+    return "Fırtına"
+
+class DeskWidget(QWidget):
+    """Masaüstünde sürüklenebilir şeffaf bilgi kartı (Saat, Hava, Ezan Vakti, Su)."""
+    def __init__(self, notch):
+        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnBottomHint | Qt.Tool)
+        self.notch, self.grab_at = notch, None
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.resize(230, 180)
+        g = QApplication.primaryScreen().availableGeometry()
+        x, y = notch.dock.cfg.get("widget_pos") or (g.x() + g.width() - 254, g.y() + 60)
+        self.move(max(g.x(), min(x, g.x() + g.width() - 230)),
+                  max(g.y(), min(y, g.y() + g.height() - 180)))
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        base, dark = self.notch.dock.colors()
+        fg = QColor(255, 255, 255) if dark else QColor(30, 30, 30)
+        dim = QColor(fg)
+        dim.setAlpha(170)
+        bg = QColor(base)
+        bg.setAlpha(215)
+        p.setPen(QPen(QColor(255, 255, 255, 40) if dark else QColor(0, 0, 0, 35), 1))
+        p.setBrush(bg)
+        p.drawRoundedRect(QRectF(self.rect()), 18, 18)
+
+        f = QFont(self.notch.tfont)
+        f.setPointSizeF(26)
+        p.setFont(f)
+        p.setPen(fg)
+        now = QDateTime.currentDateTime()
+        p.drawText(QRectF(16, 10, 198, 44), Qt.AlignVCenter, now.toString("HH:mm"))
+
+        w, t = getattr(self.notch, "weather", None), now.toString("HH:mm")
+        nxt = next(((n, v) for n, v in getattr(self.notch, "prayers", {}).items() if v > t), None)
+        lines = [
+            QLocale.system().toString(now, "d MMMM dddd"),
+            f"☁  {w['city']}: {w['temp']}° {w['sky']}" if w else "☁  Hava: yükleniyor…",
+            f"🕌  {nxt[0]}: {nxt[1]}" if nxt else "🕌  Vakit: yükleniyor…",
+            f"💧  Su: {self.notch._water()} bardak"
+        ]
+        p.setFont(self.notch.sfont)
+        for i, line in enumerate(lines):
+            p.setPen(dim if i == 0 else fg)
+            p.drawText(QRectF(16, 58 + i * 27, 198, 22), Qt.AlignVCenter, line)
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.RightButton:
+            self.notch.dock.cfg["desktop_widget"] = False
+            save_cfg(self.notch.dock.cfg)
+            self.hide()
+        elif e.button() == Qt.LeftButton:
+            self.grab_at = e.globalPosition().toPoint() - self.pos()
+
+    def mouseMoveEvent(self, e):
+        if self.grab_at is not None:
+            self.move(e.globalPosition().toPoint() - self.grab_at)
+
+    def mouseReleaseEvent(self, e):
+        if self.grab_at is not None:
+            self.grab_at = None
+            self.notch.dock.cfg["widget_pos"] = [self.x(), self.y()]
+            save_cfg(self.notch.dock.cfg)
+
+class Notch(QWidget):
+    """Çentik arayüzü: boşta ekranın tepesinde kompakt bir hap (gözler + saat);
+    üzerine gelince / tıklayınca müzik, sistem ve görev sayfaları açılır.
+    İmleç çekilince ya da dışarı tıklanınca kendini toplar; Ctrl+Alt+N sabitler."""
+    PILL_W, PILL_H = 176, 34
+    PANEL_W, PANEL_H = 740, 248
+    TABS = (("Müzik", "music"), ("Sistem", "sys"), ("Görevler", "tasks"), ("Sayaç", "timer"),
+            ("Su", "water"), ("Namaz", "prayer"), ("Hava", "weather"), ("Raf", "shelf"),
+            ("Takvim", "cal"), ("Sor", "ask"))
+
+    def __init__(self, dock):
+        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
+                         | Qt.WindowDoesNotAcceptFocus)
+        self.dock = dock
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setMouseTracking(True)
+        self.setAcceptDrops(True)
+        self.lyrics = []
+        self.lyrics_key = None
+        self.widget = DeskWidget(self)
+        self.ask_answer = "Komut yazın: 'ses 40', 'sayaç 10', '25*4=' veya soru sorun."
+        self.k = 0.0                 # 0 = hap, 1 = panel
+        self.k_to = 0.0
+        self.pinned = False
+        self.page = "music"
+        self.hover = None
+        self.press = None
+        self.drag_vol = False
+        self.pupil = (0.0, 0.0)
+        self.blink_until = 0.0
+        self.blink_at = time.monotonic() + 2.2
+        self._outside = 0
+        self._slow = 0
+
+        now = QDateTime.currentDateTime()
+        loc = QLocale.system()
+        self.time_s = loc.toString(now, "HH:mm")
+        self.date_s = loc.toString(now, "d MMM ddd")
+
+        f = self.font()
+        f.setPointSizeF(8.5)
+        self.sfont = f
+        f2 = QFont(f)
+        f2.setBold(True)
+        f2.setPointSizeF(9.0)
+        self.mfont = f2
+        f3 = QFont(f)
+        f3.setBold(True)
+        f3.setPointSizeF(14.0)
+        self.tfont = f3
+
+        self.anim = QTimer(self)
+        self.anim.setInterval(16)
+        self.anim.timeout.connect(self._anim_step)
+        self.watch = QTimer(self)
+        self.watch.setInterval(100)
+        self.watch.timeout.connect(self._watch)
+
+        self.timer_len = self.timer_left = 25 * 60
+        self.timer_end, self.timer_done = 0.0, False
+        if not hasattr(self, "prayers"):
+            self.prayers = {}
+        if not hasattr(self, "weather"):
+            self.weather = None
+
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls():
+            self.page = "shelf"
+            self.set_open(True)
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        paths = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()]
+        if paths:
+            shelf = self.dock.cfg.setdefault("shelf", [])
+            for p in paths:
+                if p not in shelf:
+                    shelf.insert(0, p)
+            save_cfg(self.dock.cfg)
+            self.update()
+        e.acceptProposedAction()
+
+    def _fetch_lyrics(self, title, artist):
+        key = (title, artist)
+        if not title or key == self.lyrics_key:
+            return
+        self.lyrics_key = key
+        self.lyrics = []
+        def work():
+            import urllib.parse
+            try:
+                q = urllib.parse.urlencode({"track_name": title, "artist_name": artist})
+                req = urllib.request.Request(f"https://lrclib.net/api/get?{q}", headers={"User-Agent": f"{APP}/{APP_VERSION}"})
+                with urllib.request.urlopen(req, timeout=5) as r:
+                    data = json.loads(r.read().decode("utf-8"))
+                parsed = []
+                for line in (data.get("syncedLyrics") or "").splitlines():
+                    m = re.match(r"\[(\d+):(\d+(?:\.\d+)?)\](.*)", line)
+                    if m and m.group(3).strip():
+                        parsed.append((int(m.group(1)) * 60 + float(m.group(2)), m.group(3).strip()))
+                if self.lyrics_key == key:
+                    self.lyrics = parsed
+            except Exception:
+                pass
+        threading.Thread(target=work, daemon=True).start()
+
+    def _current_lyric(self):
+        info = self.dock.media_info
+        if not info.get("has"):
+            return ""
+        self._fetch_lyrics(info.get("title", ""), info.get("artist", ""))
+        cur = ""
+        for sec, txt in self.lyrics:
+            if info.get("pos", 0.0) >= sec:
+                cur = txt
+            else:
+                break
+        return cur
+
+    def _run_ask(self, prompt):
+        p = prompt.strip()
+        low = p.lower()
+        if low.startswith(("ses ", "volume ")):
+            nums = re.findall(r"\d+", low)
+            if nums:
+                v = endpoint_volume(0, set_pct=int(nums[0]))
+                if v:
+                    self.dock.vol = v
+                self.ask_answer = f"Ses düzeyi %{nums[0]} olarak ayarlandı."
+                return
+        if low.startswith(("sayaç ", "sayac ", "timer ")):
+            nums = re.findall(r"\d+", low)
+            if nums:
+                self._timer_set(int(nums[0]))
+                self._timer_toggle()
+                self.page = "timer"
+                self.ask_answer = f"{nums[0]} dakikalık sayaç başlatıldı."
+                return
+        if low.startswith(("aç ", "ac ", "open ")):
+            target = p.split(" ", 1)[1].strip()
+            try:
+                os.startfile(target)
+                self.ask_answer = f"Açılıyor: {target}"
+            except Exception:
+                self.ask_answer = f"'{target}' bulunamadı."
+            return
+        if p.endswith("="):
+            expr = p[:-1].strip()
+            if re.match(r"^[\d\s\+\-\*\/\(\)\.]+$", expr) and "**" not in expr:
+                try:
+                    self.ask_answer = f"{expr} = {eval(expr)}"
+                    return
+                except Exception:
+                    pass
+        key = self.dock.cfg.get("ai_api_key", "").strip()
+        if not key:
+            self.ask_answer = "AI yanıtı için Ayarlar'dan API anahtarı ekleyin veya yerel komut kullanın."
+            return
+        self.ask_answer = "Düşünüyor…"
+        self.update()
+        def ai_work():
+            try:
+                body = json.dumps({"model": "gpt-4o-mini", "messages": [{"role": "user", "content": p}], "max_tokens": 180}).encode("utf-8")
+                req = urllib.request.Request("https://api.openai.com/v1/chat/completions", data=body, headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+                with urllib.request.urlopen(req, timeout=15) as r:
+                    res = json.loads(r.read().decode("utf-8"))
+                self.ask_answer = res["choices"][0]["message"]["content"].strip()
+            except Exception as ex:
+                self.ask_answer = f"API hatası: {ex}"
+        threading.Thread(target=ai_work, daemon=True).start()
+
+    # ---------- açma / kapama ----------
+    def _apply_geo(self):
+        g = QApplication.primaryScreen().geometry()
+        w = self.PILL_W + (self.PANEL_W - self.PILL_W) * self.k
+        h = self.PILL_H + (self.PANEL_H - self.PILL_H) * self.k
+        self.setGeometry(int(g.x() + (g.width() - w) / 2), g.y(), int(w), int(h))
+
+    def set_open(self, on):
+        want = 1.0 if on else 0.0
+        if self.k_to == want:
+            return
+        self.k_to = want
+        if on:
+            self._outside = 0
+        if not self.anim.isActive():
+            self.anim.start()
+
+    def toggle_pin(self):
+        self.pinned = not self.pinned
+        if self.pinned:
+            self.set_open(True)
+        self.update()
+
+    def _anim_step(self):
+        d = self.k_to - self.k
+        if abs(d) < 0.02:
+            self.k = self.k_to
+            self.anim.stop()
+        else:
+            self.k += d * 0.22
+        if getattr(self, 'widget', None) and self.dock.cfg.get('desktop_widget', True):
+            self.widget.show()
+        self._apply_geo()
+        self.update()
+
+    # ---------- periyodik gözlem ----------
+    def _watch(self):
+        self._slow += 1
+        now = time.monotonic()
+        if self.page == "prayer" and self.k > 0.1 and self._slow % 10 == 0:
+            self._load_prayers()
+            self.update()
+        if self.page == "ask" and self.k > 0.1 and self._slow % 5 == 0:
+            self.update()
+        if self.timer_end:                           # sayaç bitişi
+            if now >= self.timer_end:
+                self.timer_end, self.timer_left, self.timer_done = 0.0, 0, True
+                QApplication.beep()
+                self.page = "timer"
+                self.set_open(True)
+                self._outside = -8000
+            if self.k > 0.1 and self._slow % 5 == 0:
+                self.update()
+        if self._slow % 5 == 0:                      # saat
+            dt = QDateTime.currentDateTime()
+            loc = QLocale.system()
+            t, d = loc.toString(dt, "HH:mm"), loc.toString(dt, "d MMM ddd")
+            if (t, d) != (self.time_s, self.date_s):
+                self.time_s, self.date_s = t, d
+                if getattr(self, 'widget', None) and self.widget.isVisible():
+                    self._load_prayers()
+                    self._load_weather()
+                    self.widget.update()
+                self.update()
+        if now < self.blink_until:
+            self.update()                            # göz kırpma sürüyor
+        elif now >= self.blink_at:
+            self.blink_until = now + 0.24
+            self.blink_at = self.blink_until + random.uniform(2.6, 6.4)
+            self.update()
+        if self.k < 0.3 and self.dock.cfg.get("notch_eyes", True) \
+                and now >= self.blink_until:         # bebekler imleci izler
+            gp = QCursor.pos()
+            c = self.geometry().center()
+            px = max(-1.0, min(1.0, (gp.x() - c.x()) / 240.0))
+            py = max(-1.0, min(1.0, (gp.y() - c.y()) / 170.0))
+            if abs(px - self.pupil[0]) > 0.12 or abs(py - self.pupil[1]) > 0.12:
+                self.pupil = (px, py)
+                self.update()
+        if self._slow % 10 == 0:                     # veri: dock'un poll'ünü sürer
+            self.dock.poll()
+            if self.k > 0.1:
+                self.update()
+        if self.k > 0.9 and not self.pinned:         # imleç çekildi / dışarı tıklandı
+            inside = self.geometry().contains(QCursor.pos())
+            out_press = False
+            try:
+                if ctypes.windll.user32.GetAsyncKeyState(0x01) & 0x8000 and not inside:
+                    out_press = True
+            except Exception:
+                pass
+            if out_press:
+                self.set_open(False)
+            elif not inside:
+                self._outside += 100
+                if self._outside >= 600:
+                    self.set_open(False)
+            else:
+                self._outside = 0
+
+    # ---------- yerleşim ----------
+    def _remaining(self):
+        if self.timer_end:
+            return max(0, int(self.timer_end - time.monotonic() + 0.999))
+        return int(self.timer_left)
+
+    def _timer_toggle(self):
+        if self.timer_end:
+            self.timer_left, self.timer_end = self._remaining(), 0.0
+        else:
+            self.timer_left = self.timer_left or self.timer_len
+            self.timer_end = time.monotonic() + self.timer_left
+        self.timer_done = False
+
+    def _timer_set(self, minutes):
+        self.timer_len = self.timer_left = minutes * 60
+        self.timer_end, self.timer_done = 0.0, False
+
+    def _buttons(self):
+        if self.page == "timer":
+            return [("Duraklat" if self.timer_end else "Başlat", self._timer_toggle),
+                    ("Sıfırla", lambda: self._timer_set(self.timer_len // 60)),
+                    ("25 dk", lambda: self._timer_set(25)),
+                    ("5 dk mola", lambda: self._timer_set(5))]
+        if self.page == "water":
+            return [("+1 bardak", lambda: self._water_add(1)),
+                    ("Geri al", lambda: self._water_add(-1))]
+        return []
+
+    def _card(self, p, r, c1, c2, radius=14):
+        g = QLinearGradient(r.topLeft(), r.bottomRight())
+        g.setColorAt(0, QColor(c1))
+        g.setColorAt(1, QColor(c2))
+        p.setPen(Qt.NoPen)
+        p.setBrush(g)
+        p.drawRoundedRect(r, radius, radius)
+
+    def _text(self, p, r, text, size=9, color="#ffffff", align=Qt.AlignCenter, bold=False):
+        f = QFont(self.tfont if bold else self.mfont)
+        f.setPointSizeF(size)
+        p.setFont(f)
+        p.setPen(QColor(color))
+        p.drawText(r, align, text)
+
+    def _icon(self, p, kind, x, y, s):
+        """Kodla çizilen hava / vakit ikonu; (x, y) merkez, s boyut."""
+        p.save()
+        p.translate(x, y)
+        p.scale(s / 40, s / 40)
+        p.setPen(Qt.NoPen)
+        if kind == "moon":
+            moon, cut = QPainterPath(), QPainterPath()
+            moon.addEllipse(QPointF(0, 0), 14, 14)
+            cut.addEllipse(QPointF(7, -5), 12, 12)
+            p.setBrush(QColor("#e2e8f0"))
+            p.drawPath(moon.subtracted(cut))
+        elif kind in ("Açık", "Bulutlu"):
+            sx, sy = (0, 0) if kind == "Açık" else (7, -7)
+            p.setPen(QPen(QColor("#fbbf24"), 2.5, Qt.SolidLine, Qt.RoundCap))
+            for i in range(8):
+                a = i * math.pi / 4
+                p.drawLine(QPointF(sx + 13 * math.cos(a), sy + 13 * math.sin(a)),
+                           QPointF(sx + 17 * math.cos(a), sy + 17 * math.sin(a)))
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor("#fbbf24"))
+            p.drawEllipse(QPointF(sx, sy), 9, 9)
+        if kind not in ("Açık", "moon"):
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor("#f1f5f9"))
+            for cx, cy, rad in ((-7, 3, 8), (2, -2, 10), (10, 4, 7)):
+                p.drawEllipse(QPointF(cx, cy), rad, rad)
+            p.drawRoundedRect(QRectF(-14, 3, 30, 9), 4, 4)
+            if kind != "Bulutlu":
+                p.setPen(QPen(QColor("#38bdf8"), 2.5, Qt.SolidLine, Qt.RoundCap))
+                for dx in (-7, 2, 11):
+                    if kind == "Karlı":
+                        p.drawPoint(QPointF(dx, 17))
+                    else:
+                        p.drawLine(QPointF(dx, 15), QPointF(dx - 3, 20))
+        p.restore()
+
+    def _paint_extra(self, p, L, fg, dim):
+        W, ink, soft = self.width(), fg.name(), dim.name()
+        area = QRectF(18, 46, W - 36, 190)
+        if self.page == "weather":
+            w = self.weather
+            if not w:
+                self._text(p, area, "Hava durumu bekleniyor…", color=soft)
+                return
+            hero = QRectF(area.x(), area.y(), 230, 186)
+            self._card(p, hero, "#2563eb", "#0ea5e9")
+            self._icon(p, w["sky"], hero.right() - 52, hero.y() + 52, 64)
+            self._text(p, hero.adjusted(16, 18, 0, -90), f"{w['temp']}°", 36, align=Qt.AlignLeft, bold=True)
+            self._text(p, hero.adjusted(18, 112, 0, 0), w["sky"], 13, align=Qt.AlignLeft | Qt.AlignTop, bold=True)
+            self._text(p, hero.adjusted(18, 146, 0, 0), w["city"], 10, align=Qt.AlignLeft | Qt.AlignTop)
+            cw = (area.width() - 238) / max(1, len(w["days"]))
+            for i, (day, sky, hi, lo) in enumerate(w["days"]):
+                r = QRectF(hero.right() + 8 + i * cw, area.y(), cw - 6, 186)
+                self._card(p, r, "#1e3a5f", "#1e293b")
+                label = "Bugün" if i == 0 else f"{str(day)[-2:]}.{str(day)[-5:-3]}"
+                self._text(p, QRectF(r.x(), r.y() + 10, r.width(), 20), label, color="#cbd5e1")
+                self._icon(p, sky, r.center().x(), r.y() + 68, 44)
+                self._text(p, QRectF(r.x(), r.y() + 108, r.width(), 28), f"{hi}°", 16, bold=True)
+                self._text(p, QRectF(r.x(), r.y() + 140, r.width(), 20), f"{lo}°", 10, "#94a3b8")
+            return
+        if self.page == "prayer":
+            if not self.prayers:
+                err = getattr(self, "prayer_err", "")
+                self._text(p, area, f"Vakitler alınamadı, tekrar denenecek.\n{err}" if err
+                           else "Vakitler yükleniyor…", color=soft)
+                return
+            now = QDateTime.currentDateTime().time()
+            mins = now.hour() * 60 + now.minute()
+            todo = [(n, int(t[:2]) * 60 + int(t[3:5])) for n, t in self.prayers.items()]
+            nxt, at = next(((n, m) for n, m in todo if m > mins), (todo[0][0], todo[0][1] + 1440))
+            h, m = divmod(at - mins, 60)
+            self._text(p, QRectF(18, 46, W - 36, 26),
+                       f"{nxt} vaktine {h} sa {m} dk  ·  {self.dock.cfg.get('prayer_city', 'Istanbul')}",
+                       12, ink, bold=True)
+            colors = ("#4338ca", "#ea580c", "#0284c7", "#d97706", "#be185d", "#312e81")
+            icons = ("moon", "Açık", "Açık", "Açık", "Bulutlu", "moon")
+            cw = (W - 36) / 6
+            for i, (name, t) in enumerate(self.prayers.items()):
+                on = name == nxt
+                r = QRectF(18 + i * cw + 3, 78 if on else 86, cw - 6, 154 if on else 140)
+                self._card(p, r, colors[i], "#0f172a")
+                if on:
+                    p.setBrush(Qt.NoBrush)
+                    p.setPen(QPen(QColor("#fde68a"), 2))
+                    p.drawRoundedRect(r, 14, 14)
+                self._icon(p, icons[i], r.center().x(), r.y() + 38, 38)
+                self._text(p, QRectF(r.x(), r.y() + 70, r.width(), 20), name, 10, "#e2e8f0")
+                self._text(p, QRectF(r.x(), r.y() + 96, r.width(), 30), t, 16, bold=True)
+            return
+        if self.page == "cal":
+            import calendar
+            today = QDateTime.currentDateTime().date()
+            for col, month in enumerate((today, today.addMonths(1))):
+                card = QRectF(18 + col * (W - 28) / 2, 44, (W - 46) / 2, 196)
+                self._card(p, card, "#312e81" if col == 0 else "#1e293b", "#0f172a")
+                self._text(p, QRectF(card.x(), card.y() + 4, card.width(), 22),
+                           QLocale.system().toString(month, "MMMM yyyy"), 11, bold=True)
+                cw = (card.width() - 20) / 7
+                rows = [["Pt", "Sa", "Ça", "Pe", "Cu", "Ct", "Pz"]] + calendar.monthcalendar(month.year(), month.month())
+                for y, week in enumerate(rows):
+                    for c, day in enumerate(week):
+                        r = QRectF(card.x() + 10 + c * cw, card.y() + 30 + y * 23, cw, 21)
+                        if col == 0 and day == today.day():
+                            p.setPen(Qt.NoPen)
+                            p.setBrush(QColor("#f43f5e"))
+                            p.drawEllipse(r.center(), 11, 11)
+                        color = "#94a3b8" if y == 0 else "#fda4af" if c > 4 else "#ffffff"
+                        self._text(p, r, str(day or ""), 9, color)
+            return
+        hero = QRectF(18, 46, W - 36, 116)
+        if self.page == "timer":
+            self._card(p, hero, "#7f1d1d", "#1f2937")
+            sec = self._remaining()
+            ring = QRectF(hero.x() + 30, hero.y() + 10, 96, 96)
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(QColor(255, 255, 255, 40), 9))
+            p.drawEllipse(ring)
+            p.setPen(QPen(QColor("#fb7185"), 9, Qt.SolidLine, Qt.RoundCap))
+            p.drawArc(ring, 90 * 16, -int(360 * 16 * sec / max(1, self.timer_len)))
+            self._text(p, ring, f"{sec // 60:02d}:{sec % 60:02d}", 16, bold=True)
+            state = "Süre doldu!" if self.timer_done else "Odaklanma sürüyor" if self.timer_end else "Hazır"
+            self._text(p, hero.adjusted(160, 26, 0, -52), state, 18, align=Qt.AlignLeft, bold=True)
+            self._text(p, hero.adjusted(160, 72, 0, 0), f"Toplam süre: {self.timer_len // 60} dakika",
+                       10, "#fecdd3", Qt.AlignLeft | Qt.AlignTop)
+        else:
+            n, goal = self._water(), self.dock.cfg.get("water_goal", 8)
+            self._card(p, hero, "#075985", "#0f172a")
+            self._text(p, QRectF(hero.x() + 20, hero.y() + 14, 160, 50), f"{n} / {goal}", 28, align=Qt.AlignLeft, bold=True)
+            msg = "Hedef tamam!" if n >= goal else f"{goal - n} bardak kaldı"
+            self._text(p, QRectF(hero.x() + 22, hero.y() + 72, 160, 22), msg, 10, "#bae6fd", Qt.AlignLeft)
+            step = (hero.width() - 210) / goal
+            for i in range(goal):
+                x, y = hero.x() + 200 + i * step, hero.y() + 28
+                gw = min(38, step - 8)
+                glass = QPainterPath()
+                glass.addPolygon(QPolygonF([QPointF(x, y), QPointF(x + gw, y),
+                                            QPointF(x + gw * .82, y + 60), QPointF(x + gw * .18, y + 60)]))
+                glass.closeSubpath()
+                if i < n:
+                    p.save()
+                    p.setClipPath(glass)
+                    p.fillRect(QRectF(x, y + 12, gw, 50), QColor("#38bdf8"))
+                    p.restore()
+                p.setBrush(Qt.NoBrush)
+                p.setPen(QPen(QColor("#e0f2fe"), 2))
+                p.drawPath(glass)
+        accent = "#e11d48" if self.page == "timer" else "#0284c7"
+        for i, (label, _) in enumerate(self._buttons()):
+            r = L[f"act_{i}"]
+            hot = self.hover == ("act", i)
+            self._card(p, r, accent if i == 0 or hot else "#334155", accent if i == 0 else "#334155", 11)
+            self._text(p, r, label, 10, bold=True)
+
+
+    def panel_layout(self):
+        W = self.width()
+        L = {}
+        x0, x1 = 18.0, W - 18.0
+        tx = x0
+        for label, pid in self.TABS:
+            L["tab_" + pid] = QRectF(tx, 6, 62, 26)
+            tx += 65
+        L["pin"] = QRectF(x1 - 28, 6, 26, 26)
+        L["gear"] = QRectF(x1 - 60, 6, 26, 26)
+        L["sep"] = 38.0
+        py = 46.0
+        if self.page == "music":
+            L["art"] = QRectF(x0, py, 96, 96)
+            tw = x1 - 24 - (x0 + 112)
+            L["title"] = QRectF(x0 + 112, py + 6, tw, 22)
+            L["artist"] = QRectF(x0 + 112, py + 30, tw, 17)
+            for i, nm in enumerate(("prev", "play", "next")):
+                L["btn_" + nm] = QRectF(x0 + 112 + i * 44, py + 56, 34, 34)
+            L["spk"] = QRectF(x0, py + 112, 26, 26)
+            L["vol_track"] = QRectF(x0 + 36, py + 122, (x1 - 70) - (x0 + 36), 5)
+            L["vol_pct"] = QRectF(x1 - 64, py + 112, 60, 26)
+        elif self.page == "sys":
+            ring_y = py + 37
+            centers = [W * k / 8 for k in (1, 3, 5, 7)]
+            L["rings"] = [QRectF(cx - 37, ring_y - 37, 74, 74) for cx in centers]
+            L["labels"] = [QRectF(cx - 70, ring_y + 42, 140, 16) for cx in centers]
+            bw = (W - 36 - 10) / 2
+            L["bat_pill"] = QRectF(x0, py + 108, bw, 34)
+            L["vol_pill"] = QRectF(x0 + bw + 10, py + 108, bw, 34)
+        elif self.page in ("timer", "water", "prayer", "weather", "cal"):
+            L["big"] = QRectF(x0, py + 8, x1 - x0, 76)
+            n = len(self._buttons())
+            for i in range(n):
+                bw = (x1 - x0 - 8 * (n - 1)) / n
+                L[f"act_{i}"] = QRectF(x0 + i * (bw + 8), py + 124, bw, 36)
+        elif self.page == "shelf":
+            for i in range(5):
+                y = py + i * 30
+                L[f"srow_{i}"] = QRectF(x0, y, x1 - x0, 28)
+                L[f"sdel_{i}"] = QRectF(x1 - 22, y + 7, 14, 14)
+            L["sadd"] = QRectF(x0, py + 152, x1 - x0, 28)
+        elif self.page == "ask":
+            L["ask_box"] = QRectF(x0, py + 4, x1 - x0, 134)
+            L["ask_btn"] = QRectF(x0, py + 148, x1 - x0, 32)
+        else:
+            for i in range(5):
+                y = py + i * 30
+                L[f"row_{i}"] = QRectF(x0, y, x1 - x0, 28)
+                L[f"chk_{i}"] = QRectF(x0 + 6, y + 6, 16, 16)
+                L[f"del_{i}"] = QRectF(x1 - 22, y + 7, 14, 14)
+            L["add"] = QRectF(x0, py + 152, x1 - x0, 28)
+        return L
+
+    # ---------- çizim ----------
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        base, dark = self.dock.colors()
+        fg = QColor(255, 255, 255) if dark else QColor(30, 30, 30)
+        dim = QColor(fg)
+        dim.setAlpha(150)
+        r = QRectF(0, 0, self.width(), self.height())
+        rad = 17 + 3 * self.k
+        path = QPainterPath()                        # tepesi ekrana yapışık, altı yuvarlak
+        path.moveTo(r.left(), r.top())
+        path.lineTo(r.right(), r.top())
+        path.lineTo(r.right(), r.bottom() - rad)
+        path.quadTo(r.right(), r.bottom(), r.right() - rad, r.bottom())
+        path.lineTo(r.left() + rad, r.bottom())
+        path.quadTo(r.left(), r.bottom(), r.left(), r.bottom() - rad)
+        path.closeSubpath()
+        bgc = QColor(base)
+        bgc.setAlpha(248)
+        p.setPen(QPen(QColor(255, 255, 255, 45) if dark else QColor(0, 0, 0, 45), 1))
+        p.setBrush(bgc)
+        p.drawPath(path)
+        p.setClipPath(path)
+        if self.k < 0.55:
+            p.setOpacity(max(0.0, 1.0 - self.k * 1.9))
+            self._paint_pill(p, fg, dim, dark)
+        if self.k >= 0.45:
+            p.setOpacity(min(1.0, max(0.0, (self.k - 0.45) / 0.55)))
+            self._paint_panel(p, fg, dim, dark)
+        p.setOpacity(1.0)
+
+    def _paint_pill(self, p, fg, dim, dark):
+        W, H = self.width(), self.height()
+        cy = H * 0.62
+        eyes_on = self.dock.cfg.get("notch_eyes", True)
+        if eyes_on:
+            now = time.monotonic()
+            sc = 1.0
+            if now < self.blink_until:
+                ph = max(0.0, min(1.0, (self.blink_until - now) / 0.24))
+                sc = max(0.06, 1.0 - 0.94 * math.sin(math.pi * ph))
+            self._draw_eyes(p, 36, cy, sc, fg, dark)
+        p.setFont(self.tfont)
+        p.setPen(fg)
+        tr = QRectF(W - 116, 0, 100, H) if eyes_on else QRectF(0, 0, W - 16, H)
+        p.drawText(tr, Qt.AlignRight | Qt.AlignVCenter, self.time_s or "--:--")
+        if self.dock.media_info.get("has"):
+            p.setFont(self.mfont)
+            p.setPen(dim)
+            p.drawText(QRectF(tr.left() - 22, 0, 18, H), Qt.AlignCenter, "♪")
+
+    def _draw_eyes(self, p, cx, cy, sc, fg, dark):
+        pw, ph = 8.0, 11.0
+        pupil = QColor(22, 24, 30) if dark else QColor(245, 245, 245)
+        for sx in (-1, 1):
+            ex = cx + sx * 10.5
+            p.setPen(Qt.NoPen)
+            p.setBrush(fg)
+            if sc < 0.18:
+                p.drawRoundedRect(QRectF(ex - pw / 2, cy - 0.8, pw, 1.6), 0.8, 0.8)
+            else:
+                p.drawEllipse(QPointF(ex, cy), pw / 2, ph * sc / 2)
+                p.setBrush(pupil)
+                p.drawEllipse(QPointF(ex + self.pupil[0] * 2.0, cy + self.pupil[1] * 1.6),
+                              2.0, 2.0)
+
+    def _paint_panel(self, p, fg, dim, dark):
+        L = self.panel_layout()
+        x0, x1 = 18.0, self.width() - 18.0
+        p.setFont(self.sfont)
+        for label, pid in self.TABS:
+            r = L["tab_" + pid]
+            act = self.page == pid
+            if act or self.hover == ("tab", pid):
+                p.setPen(Qt.NoPen)
+                c = QColor(fg)
+                c.setAlpha(34 if act else 20)
+                p.setBrush(c)
+                p.drawRoundedRect(r, 7, 7)
+            p.setPen(fg if act else dim)
+            p.drawText(r, Qt.AlignCenter, label)
+        self._draw_pin(p, L["pin"], fg, self.pinned, self.hover == ("pin", None))
+        if self.hover == ("gear", None):
+            p.setPen(Qt.NoPen)
+            hc = QColor(fg)
+            hc.setAlpha(20)
+            p.setBrush(hc)
+            p.drawRoundedRect(L["gear"], 7, 7)
+        gpix = self.dock.gear_pix
+        p.drawPixmap(L["gear"].adjusted(3, 3, -3, -3), gpix, QRectF(gpix.rect()))
+        p.setPen(QColor(fg.red(), fg.green(), fg.blue(), 40))
+        p.drawLine(QPointF(x0, L["sep"]), QPointF(x1, L["sep"]))
+        if self.page == "music":
+            self._paint_music(p, L, fg, dim, dark)
+        elif self.page == "sys":
+            self._paint_sys(p, L, fg, dim)
+        elif self.page == "shelf":
+            self._paint_shelf(p, L, fg, dim)
+        elif self.page in ("timer", "water", "prayer", "weather", "cal"):
+            self._paint_extra(p, L, fg, dim)
+        elif self.page == "ask":
+            self._paint_ask(p, L, fg, dim)
+        else:
+            self._paint_tasks(p, L, fg, dim)
+
+    def _draw_pin(self, p, r, fg, active, hov):
+        if hov or active:
+            p.setPen(Qt.NoPen)
+            c = QColor(fg)
+            c.setAlpha(34 if active else 20)
+            p.setBrush(c)
+            p.drawRoundedRect(r, 7, 7)
+        col = fg if active else QColor(fg.red(), fg.green(), fg.blue(), 170)
+        pen = QPen(col, 1.7)
+        pen.setCapStyle(Qt.RoundCap)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        cx, cy = r.center().x(), r.center().y()
+        p.drawEllipse(QPointF(cx, cy - 2), 3.4, 3.4)
+        if active:
+            p.setPen(Qt.NoPen)
+            p.setBrush(col)
+            p.drawEllipse(QPointF(cx, cy - 2), 1.8, 1.8)
+            p.setPen(pen)
+            p.setBrush(Qt.NoBrush)
+        p.drawLine(QPointF(cx, cy + 1.4), QPointF(cx, cy + 8.5))
+
+    def _paint_music(self, p, L, fg, dim, dark):
+        info = self.dock.media_info
+        pix = self.dock.media_pix
+        art = L["art"]
+        c1, c2 = art_colors(pix)
+        self._card(p, QRectF(10, 40, self.width() - 20, 198), c1.darker(190), "#0f172a")
+        fg, dim = QColor("#ffffff"), QColor("#cbd5e1")
+        dark = True
+        if info.get("has") and pix is not None:
+            path = QPainterPath()
+            path.addRoundedRect(art, 10, 10)
+            p.save()
+            p.setClipPath(path)
+            p.drawPixmap(art, pix, QRectF(pix.rect()))
+            p.restore()
+        else:
+            c1, c2 = art_colors(pix)
+            grad = QLinearGradient(art.topLeft(), art.bottomRight())
+            grad.setColorAt(0, c1)
+            grad.setColorAt(1, c2)
+            p.setPen(QPen(QColor(255, 255, 255, 40) if dark else QColor(0, 0, 0, 25), 1))
+            p.setBrush(grad)
+            p.drawRoundedRect(art, 10, 10)
+            p.setFont(self.tfont)
+            p.setPen(QColor(255, 255, 255, 210) if info.get("has") else dim)
+            p.drawText(art, Qt.AlignCenter, "♪")
+        p.setFont(self.mfont)
+        p.setPen(fg)
+        t = QFontMetrics(self.mfont).elidedText(info.get("title") or "Çalan yok",
+                                                Qt.ElideRight, int(L["title"].width()))
+        p.drawText(L["title"], Qt.AlignLeft | Qt.AlignVCenter, t)
+        p.setFont(self.sfont)
+        p.setPen(dim)
+        a = QFontMetrics(self.sfont).elidedText(info.get("artist") or "",
+                                                Qt.ElideRight, int(L["artist"].width()))
+        p.drawText(L["artist"], Qt.AlignLeft | Qt.AlignVCenter, a)
+        lyric = self._current_lyric()
+        if lyric:
+            p.setPen(QColor(14, 165, 183))
+            p.drawText(QRectF(L["artist"].left(), L["artist"].bottom() + 1, L["artist"].width(), 16), Qt.AlignLeft | Qt.AlignVCenter, lyric)
+        for nm in ("prev", "play", "next"):
+            r = L["btn_" + nm]
+            if self.hover == ("mbtn", nm):
+                p.setPen(Qt.NoPen)
+                hc = QColor(fg)
+                hc.setAlpha(24)
+                p.setBrush(hc)
+                p.drawEllipse(r.center(), 17, 17)
+            kind = ("pause" if info.get("playing") else "play") if nm == "play" else nm
+            draw_media_btn(p, kind, r, fg)
+        vol = self.dock.vol
+        muted = bool(vol and vol[1])
+        self._draw_spk_small(p, L["spk"], dim if muted else fg, muted)
+        tr = L["vol_track"]
+        track = QColor(fg)
+        track.setAlpha(34)
+        p.setPen(Qt.NoPen)
+        p.setBrush(track)
+        p.drawRoundedRect(tr, 2.5, 2.5)
+        pct = (vol[0] if vol else 0) / 100.0
+        acc = QColor(14, 165, 183) if not muted else QColor(fg)
+        if muted:
+            acc.setAlpha(90)
+        p.setBrush(acc)
+        p.drawRoundedRect(QRectF(tr.left(), tr.top(), tr.width() * pct, tr.height()), 2.5, 2.5)
+        kx = tr.left() + tr.width() * pct
+        p.setPen(QPen(QColor(0, 0, 0, 70), 1))
+        p.setBrush(QColor(240, 240, 240) if dark else QColor(255, 255, 255))
+        p.drawEllipse(QPointF(kx, tr.center().y()), 6.5, 6.5)
+        p.setFont(self.sfont)
+        p.setPen(dim)
+        p.drawText(L["vol_pct"], Qt.AlignRight | Qt.AlignVCenter,
+                   "Kapalı" if muted else f"%{vol[0] if vol else 0}")
+
+    def _draw_spk_small(self, p, r, col, muted):
+        cx, cy = r.center().x(), r.center().y()
+        w, h = r.width(), r.height()
+        p.setPen(Qt.NoPen)
+        p.setBrush(col)
+        p.drawRect(QRectF(cx - w * 0.36, cy - h * 0.17, w * 0.2, h * 0.34))
+        p.drawPolygon(QPolygonF([QPointF(cx - w * 0.16, cy - h * 0.17),
+                                 QPointF(cx + w * 0.08, cy - h * 0.36),
+                                 QPointF(cx + w * 0.08, cy + h * 0.36),
+                                 QPointF(cx - w * 0.16, cy + h * 0.17)]))
+        pen = QPen(col, 1.6)
+        pen.setCapStyle(Qt.RoundCap)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        if muted:
+            p.drawLine(QPointF(cx + w * 0.18, cy - h * 0.16), QPointF(cx + w * 0.42, cy + h * 0.16))
+            p.drawLine(QPointF(cx + w * 0.42, cy - h * 0.16), QPointF(cx + w * 0.18, cy + h * 0.16))
+        else:
+            p.drawArc(QRectF(cx + w * 0.06, cy - h * 0.24, w * 0.3, h * 0.48),
+                      -55 * 16, 110 * 16)
+
+    @staticmethod
+    def _temp_col(t):
+        if t is None:
+            return QColor(100, 116, 139)
+        if t >= 85:
+            return QColor(239, 68, 68)
+        if t >= 70:
+            return QColor(245, 158, 11)
+        return QColor(14, 165, 183)
+
+    def _paint_sys(self, p, L, fg, dim):
+        d = self.dock
+        temp, fan = d.sens.temp, d.sens.fan
+        vals = [
+            (None if d.cpu_pct is None else d.cpu_pct / 100.0, "CPU",
+             QColor(14, 165, 183), f"%{d.cpu_pct}" if d.cpu_pct is not None else "–"),
+            (None if d.ram_pct is None else d.ram_pct / 100.0, "RAM",
+             QColor(139, 92, 246), f"%{d.ram_pct}" if d.ram_pct is not None else "–"),
+            (None if temp is None else min(100.0, temp / 100.0), "Sıcaklık",
+             self._temp_col(temp), f"{temp:.0f}°" if temp is not None else "–"),
+            (None if fan is None else min(100.0, fan / 2400.0), "Fan",
+             QColor(59, 130, 246), f"{fan:.0f}" if fan is not None else "–"),
+        ]
+        for i, (pct, label, col, vtxt) in enumerate(vals):
+            ring = L["rings"][i]
+            self._card(p, QRectF(ring.center().x() - (self.width() / 4 - 20) / 2, 44,
+                                 self.width() / 4 - 20, 104), col.darker(260), "#111827")
+            fg, dim = QColor("#ffffff"), QColor("#cbd5e1")
+            track = QColor(fg)
+            track.setAlpha(30)
+            pen = QPen(track, 5)
+            p.setPen(pen)
+            p.setBrush(Qt.NoBrush)
+            p.drawEllipse(ring.center(), 32, 32)
+            if pct is not None:
+                pen = QPen(col, 5)
+                pen.setCapStyle(Qt.RoundCap)
+                p.setPen(pen)
+                p.drawArc(ring.adjusted(5, 5, -5, -5), 90 * 16, int(-360 * 16 * pct))
+            p.setFont(self.mfont)
+            p.setPen(fg)
+            p.drawText(ring, Qt.AlignCenter, vtxt)
+            p.setFont(self.sfont)
+            p.setPen(dim)
+            p.drawText(L["labels"][i], Qt.AlignHCenter | Qt.AlignVCenter, label)
+        fg, dim = QColor("#ffffff"), QColor("#cbd5e1")
+        self._card(p, L["bat_pill"], "#14532d", "#1e293b", 11)
+        self._card(p, L["vol_pill"], "#0e7490", "#1e293b", 11)
+        for r, v, col in ((L["bat_pill"], d.bat[0] if d.bat else 0, "#4ade80"),
+                          (L["vol_pill"], d.vol[0] if d.vol else 0, "#67e8f9")):
+            p.fillRect(QRectF(r.x() + 12, r.bottom() - 6, (r.width() - 24) * v / 100, 3), QColor(col))
+        p.setFont(self.sfont)
+        bat = d.bat
+        p.setPen(fg if bat else dim)
+        if bat:
+            pct, chg = bat
+            p.drawText(L["bat_pill"].adjusted(14, 0, -10, 0), Qt.AlignLeft | Qt.AlignVCenter,
+                       f"Pil %{pct}" + (" ⚡" if chg else ""))
+        else:
+            p.drawText(L["bat_pill"].adjusted(14, 0, -10, 0), Qt.AlignLeft | Qt.AlignVCenter,
+                       "Pil yok")
+        vol = d.vol
+        muted = bool(vol and vol[1])
+        p.setPen(dim if muted else fg)
+        p.drawText(L["vol_pill"].adjusted(14, 0, -10, 0), Qt.AlignLeft | Qt.AlignVCenter,
+                   "Ses kapalı" if muted else f"Ses %{vol[0] if vol else 0}")
+
+
+    def _paint_shelf(self, p, L, fg, dim):
+        shelf = self.dock.cfg.get("shelf", [])
+        f = self.sfont
+        p.setFont(f)
+        fm = QFontMetrics(f)
+        for i in range(min(5, len(shelf))):
+            r, dele = L[f"srow_{i}"], L[f"sdel_{i}"]
+            if self.hover in (("srow", i), ("sdel", i)):
+                p.setPen(Qt.NoPen)
+                c = QColor(fg)
+                c.setAlpha(16)
+                p.setBrush(c)
+                p.drawRoundedRect(r, 7, 7)
+            name = os.path.basename(shelf[i]) or shelf[i]
+            ext = os.path.splitext(name)[1][1:5].upper() or "DOS"
+            col = QColor.fromHsv(sum(map(ord, ext)) * 37 % 360, 170, 190)
+            self._card(p, r, "#334155" if self.hover == ("srow", i) else "#1e293b", "#111827", 8)
+            badge = QRectF(r.x() + 6, r.y() + 4, 42, 20)
+            self._card(p, badge, col, col.darker(140), 5)
+            self._text(p, badge, ext, 7.5, bold=True)
+            p.setFont(f)
+            p.setPen(QColor("#ffffff"))
+            tw = dele.left() - badge.right() - 18
+            p.drawText(QRectF(badge.right() + 10, r.top(), tw, r.height()), Qt.AlignLeft | Qt.AlignVCenter,
+                       fm.elidedText(name, Qt.ElideRight, int(tw)))
+            p.setPen(fg if self.hover == ("sdel", i) else dim)
+            p.drawText(dele, Qt.AlignCenter, "✕")
+        if not shelf:
+            p.setPen(dim)
+            p.drawText(QRectF(18, 52, self.width() - 36, 90), Qt.AlignCenter, "Dosyaları buraya sürükleyip bırakın veya aşağıdan ekleyin.")
+        add = L["sadd"]
+        pen = QPen(QColor(fg.red(), fg.green(), fg.blue(), 70), 1.2)
+        pen.setStyle(Qt.DashLine)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(add, 8, 8)
+        p.setPen(dim)
+        p.drawText(add, Qt.AlignCenter, "+  Rafa dosya ekle")
+
+    def _paint_ask(self, p, L, fg, dim):
+        box = L["ask_box"]
+        self._card(p, box, "#4c1d95", "#0c4a6e")
+        self._text(p, box.adjusted(14, 10, -14, 0), "✦  DuckDock'a sor", 13, "#f5d0fe",
+                   Qt.AlignLeft | Qt.AlignTop, True)
+        p.setFont(self.sfont)
+        p.setPen(QColor("#ffffff"))
+        p.drawText(box.adjusted(14, 42, -14, -10), Qt.AlignLeft | Qt.AlignTop | Qt.TextWordWrap, self.ask_answer)
+        btn = L["ask_btn"]
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#a855f7" if self.hover == ("ask", None) else "#7c3aed"))
+        p.drawRoundedRect(btn, 8, 8)
+        p.setFont(self.mfont)
+        p.setPen(QColor(255, 255, 255))
+        p.drawText(btn, Qt.AlignCenter, "Komut Yaz veya DuckDock'a Sor…")
+
+    def _paint_tasks(self, p, L, fg, dim):
+        tasks = self.dock.cfg.get("tasks", [])
+        vis = tasks[:5]
+        f = self.sfont
+        p.setFont(f)
+        fm = QFontMetrics(f)
+        fdel = QFont(f)
+        fdel.setBold(True)
+        fdel.setPointSizeF(10)
+        for i in range(min(5, len(vis))):
+            r, chk, dele = L[f"row_{i}"], L[f"chk_{i}"], L[f"del_{i}"]
+            t = vis[i]
+            done = bool(t.get("done"))
+            self._card(p, r, "#064e3b" if done else "#312e81", "#111827", 8)
+            fg, dim = QColor("#ffffff"), QColor("#94a3b8")
+            p.fillRect(QRectF(r.x(), r.y() + 6, 3, r.height() - 12), QColor("#34d399" if done else "#818cf8"))
+            if self.hover in (("chk", i), ("del", i)):
+                p.setPen(Qt.NoPen)
+                c = QColor(fg)
+                c.setAlpha(14)
+                p.setBrush(c)
+                p.drawRoundedRect(r, 7, 7)
+            p.setPen(QPen(QColor(14, 165, 183) if done else fg, 1.6))
+            p.setBrush(QColor(14, 165, 183) if done else Qt.NoBrush)
+            p.drawEllipse(chk)
+            if done:
+                pen = QPen(QColor(255, 255, 255), 1.8)
+                pen.setCapStyle(Qt.RoundCap)
+                pen.setJoinStyle(Qt.RoundJoin)
+                p.setPen(pen)
+                p.setBrush(Qt.NoBrush)
+                c = chk.center()
+                p.drawPolyline(QPolygonF([QPointF(c.x() - 3.4, c.y() + 0.2),
+                                          QPointF(c.x() - 0.8, c.y() + 3.0),
+                                          QPointF(c.x() + 3.6, c.y() - 3.0)]))
+            p.setFont(f)
+            p.setPen(dim if done else fg)
+            tw = dele.left() - chk.right() - 16
+            txt = fm.elidedText(t.get("text", ""), Qt.ElideRight, int(max(20, tw)))
+            p.drawText(QRectF(chk.right() + 10, r.top(), max(20, tw), r.height()),
+                       Qt.AlignLeft | Qt.AlignVCenter, txt)
+            if done:
+                y = r.center().y()
+                p.setPen(QColor(fg.red(), fg.green(), fg.blue(), 130))
+                p.drawLine(QPointF(chk.right() + 10, y),
+                           QPointF(chk.right() + 10 + fm.horizontalAdvance(txt), y))
+            p.setFont(fdel)
+            p.setPen(fg if self.hover == ("del", i) else dim)
+            p.drawText(dele, Qt.AlignCenter, "✕")
+        p.setFont(f)
+        if len(tasks) > 5:
+            p.setPen(dim)
+            p.drawText(QRectF(self.width() - 210, 12, 140, 14),
+                       Qt.AlignRight | Qt.AlignVCenter, f"… {len(tasks) - 5} görev daha")
+        add = L["add"]
+        if tasks:
+            n = sum(bool(t.get("done")) for t in tasks)
+            self._card(p, QRectF(add.x(), add.y(), max(16, add.width() * n / len(tasks)), add.height()),
+                       "#059669", "#0d9488", 8)
+            self._text(p, add.adjusted(0, 0, -12, 0), f"{n}/{len(tasks)} tamam", 9,
+                       align=Qt.AlignRight | Qt.AlignVCenter)
+            p.setFont(f)
+        pen = QPen(QColor(fg.red(), fg.green(), fg.blue(), 70), 1.2)
+        pen.setStyle(Qt.DashLine)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(add, 8, 8)
+        p.setFont(f)
+        p.setPen(dim)
+        p.drawText(add, Qt.AlignCenter, "+  Görev ekle")
+
+    # ---------- fare ----------
+    def _hit(self, pos):
+        if self.k < 0.6:
+            return ("pill", None)
+        L = self.panel_layout()
+        for _, pid in self.TABS:
+            if L["tab_" + pid].contains(pos):
+                return ("tab", pid)
+        if L["pin"].contains(pos):
+            return ("pin", None)
+        if L["gear"].contains(pos):
+            return ("gear", None)
+        if self.page == "music":
+            for nm in ("prev", "play", "next"):
+                if L["btn_" + nm].adjusted(-3, -3, 3, 3).contains(pos):
+                    return ("mbtn", nm)
+            if L["spk"].adjusted(-2, -2, 2, 2).contains(pos):
+                return ("mute", None)
+            if L["vol_track"].adjusted(-4, -10, 4, 10).contains(pos):
+                return ("vol", None)
+        elif self.page == "sys":
+            if L["vol_pill"].contains(pos):
+                return ("mute", None)
+            if L["bat_pill"].contains(pos):
+                return ("bat", None)
+        elif self.page in ("timer", "water", "prayer", "weather", "cal"):
+            for i in range(len(self._buttons())):
+                if L[f"act_{i}"].contains(pos):
+                    return ("act", i)
+        elif self.page == "shelf":
+            shelf = self.dock.cfg.get("shelf", [])
+            for i in range(min(5, len(shelf))):
+                if L[f"sdel_{i}"].adjusted(-2, -2, 2, 2).contains(pos):
+                    return ("sdel", i)
+                if L[f"srow_{i}"].contains(pos):
+                    return ("srow", i)
+            if L["sadd"].contains(pos):
+                return ("sadd", None)
+        elif self.page == "ask":
+            if L["ask_btn"].contains(pos):
+                return ("ask", None)
+        else:
+            tasks = self.dock.cfg.get("tasks", [])
+            for i in range(min(5, len(tasks))):
+                if L[f"del_{i}"].adjusted(-2, -2, 2, 2).contains(pos):
+                    return ("del", i)
+                if L[f"row_{i}"].contains(pos):
+                    return ("chk", i)
+            if L["add"].contains(pos):
+                return ("add", None)
+        return (None, None)
+
+    def mousePressEvent(self, e):
+        if e.button() != Qt.LeftButton:
+            return
+        h = self._hit(e.position())
+        self.press = h
+        if h[0] == "vol":
+            self.drag_vol = True
+            self._set_vol(e.position().x())
+
+    def mouseMoveEvent(self, e):
+        h = self._hit(e.position())
+        if h != self.hover:
+            self.hover = h
+            self.update()
+        if self.drag_vol:
+            self._set_vol(e.position().x())
+        cur = h[0]
+        if cur == "vol":
+            self.setCursor(Qt.SizeHorCursor)
+        elif h != (None, None):
+            self.setCursor(Qt.PointingHandCursor)
+        else:
+            self.setCursor(Qt.ArrowCursor)
+
+    def mouseReleaseEvent(self, e):
+        if e.button() != Qt.LeftButton:
+            return
+        was_drag, self.drag_vol = self.drag_vol, False
+        h, self.press = self.press, None
+        if was_drag:
+            return
+        if h is None or self._hit(e.position()) != h:
+            return
+        kind, arg = h
+        if kind == "pill":
+            self.set_open(True)
+        elif kind == "tab":
+            self.page = arg
+            self.hover = None
+            if arg == "prayer":
+                self._load_prayers()
+            elif arg == "weather":
+                self._load_weather()
+            self.update()
+        elif kind == "pin":
+            self.toggle_pin()
+        elif kind == "gear":
+            QTimer.singleShot(0, self.dock.open_settings)
+        elif kind == "act":
+            self._buttons()[arg][1]()
+            self.update()
+        elif kind == "mbtn":
+            self._media_cmd(arg)
+        elif kind == "mute":
+            self._toggle_mute()
+        elif kind == "bat":
+            QDesktopServices.openUrl(QUrl("ms-settings:batterysaver"))
+        elif kind == "chk":
+            self._toggle_task(arg)
+        elif kind == "del":
+            self._del_task(arg)
+        elif kind == "add":
+            self._add_task()
+
+    # ---------- eylemler ----------
+    def _media_cmd(self, name):
+        self.dock.watcher.command(name, self.dock.media_info.get("sid"))
+        if name == "play":
+            info = dict(self.dock.media_info)
+            info["playing"] = not info.get("playing")
+            self.dock.media_info = info
+            self.dock.watcher.info = info
+            self.update()
+
+    def _set_vol(self, x):
+        tr = self.panel_layout()["vol_track"]
+        pct = round(max(0.0, min(1.0, (x - tr.left()) / max(1.0, tr.width()))) * 100)
+        v = endpoint_volume(0, set_pct=pct)
+        if v is not None:
+            self.dock.vol = v
+            self.update()
+
+    def _toggle_mute(self):
+        v = self.dock.vol
+        if v is not None:
+            endpoint_volume(0, set_mute=not v[1])
+            self.dock.vol = endpoint_volume(0)
+            self.update()
+
+    def _toggle_task(self, i):
+        tasks = self.dock.cfg.get("tasks", [])
+        if 0 <= i < len(tasks):
+            tasks[i]["done"] = not tasks[i].get("done")
+            save_cfg(self.dock.cfg)
+            self.update()
+
+    def _del_task(self, i):
+        tasks = self.dock.cfg.get("tasks", [])
+        if 0 <= i < len(tasks):
+            del tasks[i]
+            save_cfg(self.dock.cfg)
+            self.hover = None
+            self.update()
+
+    def _add_task(self):
+        text, ok = QInputDialog.getText(self, "Yeni görev", "Görev:")
+        if ok and text.strip():
+            tasks = self.dock.cfg.setdefault("tasks", [])
+            tasks.insert(0, {"text": text.strip()[:120], "done": False})
+            save_cfg(self.dock.cfg)
+            self.update()
+
+    # ---------- olaylar ----------
+    def enterEvent(self, e):
+        if self.dock.cfg.get("notch_hover_open", True) and self.k < 0.6:
+            self.set_open(True)
+
+    def leaveEvent(self, e):
+        self.hover = None
+        self.update()
+
+
+
+    def _water(self):
+        today = QDateTime.currentDateTime().toString("yyyy-MM-dd")
+        w = self.dock.cfg.get("water") or {}
+        return w.get("n", 0) if w.get("day") == today else 0
+
+    def _water_add(self, d):
+        self.dock.cfg["water"] = {"day": QDateTime.currentDateTime().toString("yyyy-MM-dd"), "n": max(0, self._water() + d)}
+        save_cfg(self.dock.cfg)
+
+    def _load_prayers(self):
+        cfg = self.dock.cfg
+        city = cfg.get("prayer_city", "Istanbul")
+        date = QDateTime.currentDateTime().toString("dd-MM-yyyy")
+        key = [date, city]
+        if getattr(self, "prayer_key", None) == key and self.prayers:
+            return
+        cache = cfg.get("prayer_cache") or {}
+        if cache.get("key") == key:                       # bugünün kayıtlı verisi
+            self.prayers, self.prayer_key, self.prayer_err = cache["times"], key, ""
+            return
+        now = time.monotonic()
+        if getattr(self, "prayer_key", None) == key and now < getattr(self, "prayer_retry", 0):
+            return                                        # istek sürüyor / az önce denendi
+        self.prayers, self.prayer_key, self.prayer_err = {}, key, ""
+        self.prayer_retry = now + 30
+
+        def work():
+            import urllib.parse
+            q = urllib.parse.urlencode({"city": city, "country": "Turkey", "method": 13})
+            url = f"https://api.aladhan.com/v1/timingsByCity/{date}?{q}"
+            try:
+                try:
+                    req = urllib.request.Request(url, headers={"User-Agent": "DuckDock"})
+                    with urllib.request.urlopen(req, timeout=10) as r:
+                        raw = r.read()
+                except Exception:                         # Windows'un kendi curl'ü ile dene
+                    res = subprocess.run(["curl", "-sSfL", "--max-time", "12", url],
+                                         capture_output=True, timeout=15,
+                                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                    if res.returncode:
+                        raise RuntimeError(res.stderr.decode(errors="replace").strip())
+                    raw = res.stdout
+                t = json.loads(raw)["data"]["timings"]
+                times = {tr: t[k][:5] for tr, k in (
+                    ("İmsak", "Fajr"), ("Güneş", "Sunrise"), ("Öğle", "Dhuhr"),
+                    ("İkindi", "Asr"), ("Akşam", "Maghrib"), ("Yatsı", "Isha"))}
+                cfg["prayer_cache"] = {"key": key, "times": times}
+                self.prayers = times
+                save_cfg(cfg)
+            except Exception as ex:
+                print("Namaz API hatasi:", ex)
+                self.prayer_err = str(ex)[:110]
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _load_weather(self):
+        if time.monotonic() < getattr(self, "weather_at", 0.0) and getattr(self, "weather", None):
+            return
+        self.weather_at = time.monotonic() + 1800
+        city = self.dock.cfg.get("prayer_city", "Istanbul")
+
+        def get(base_url, **q):
+            import ssl, urllib.parse
+            ctx = ssl.create_default_context()
+            url = base_url + "?" + urllib.parse.urlencode(q)
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=10, context=ctx) as r:
+                return json.loads(r.read().decode("utf-8"))
+
+        def work():
+            try:
+                g = get("https://geocoding-api.open-meteo.com/v1/search", name=city, count=1, countryCode="TR")["results"][0]
+                d = get("https://api.open-meteo.com/v1/forecast",
+                        latitude=g["latitude"], longitude=g["longitude"], timezone="auto",
+                        current="temperature_2m,weather_code", forecast_days=4,
+                        daily="weather_code,temperature_2m_max,temperature_2m_min")
+                c, f = d["current"], d["daily"]
+                self.weather = {
+                    "city": g.get("name", city),
+                    "temp": round(c["temperature_2m"]),
+                    "sky": sky_name(c["weather_code"]),
+                    "days": [(t[5:], sky_name(k), round(hi), round(lo)) for t, k, hi, lo in zip(
+                        f["time"], f["weather_code"], f["temperature_2m_max"], f["temperature_2m_min"])]
+                }
+                if getattr(self, "widget", None):
+                    self.widget.update()
+                self.update()
+            except Exception as ex:
+                print("Hava API hatasi:", ex)
+                self.weather_at = time.monotonic() + 30
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def showEvent(self, e):
+        if getattr(self, 'widget', None) and self.dock.cfg.get('desktop_widget', True):
+            self.widget.show()
+        self._load_prayers()
+        self._load_weather()
+        self._apply_geo()
+        self.watch.start()
+        self.update()
+
+    def hideEvent(self, e):
+        self.watch.stop()
+        self.drag_vol = False
+        super().hideEvent(e)
+
+
+# ======================================================================
 #  Güncelleme denetimi / otomatik güncelleme (GitHub releases)
 # ======================================================================
 UPDATE_REPO = "msdemir79/DuckDock"
@@ -3658,6 +5097,10 @@ class SettingsDialog(QDialog):
                   self.t_cpu, self.t_ram, self.t_temp, self.t_fan):
             t.toggled.connect(lambda _=False: self.schedule())
         self.ed_url.editingFinished.connect(self.schedule)
+        self.ed_city.editingFinished.connect(self.schedule)
+        self.ed_ai.editingFinished.connect(self.schedule)
+        for nt in (self.t_notch, self.t_ndock, self.t_widget, self.t_eyes):
+            nt.toggled.connect(lambda _=False: self.schedule())
 
     def showEvent(self, e):
         super().showEvent(e)
@@ -3827,6 +5270,21 @@ class SettingsDialog(QDialog):
     def page_behavior(self):
         c = self.dock.cfg
         w, v = self.page()
+        v.addWidget(self.section("Çentik ve Konum"))
+        self.t_notch = Toggle(c.get("ui_mode", "notch") == "notch", self.P)
+        v.addWidget(self.card("Çentik Modu", "Ekranın üst ortasında dinamik çentik kullan.", self.t_notch))
+        self.t_ndock = Toggle(c.get("notch_dock", True), self.P)
+        v.addWidget(self.card("Alt Dock", "Notch modundayken ekranın altında macOS tarzı Dock göster.", self.t_ndock))
+        self.t_widget = Toggle(c.get("desktop_widget", True), self.P)
+        v.addWidget(self.card("Masaüstü Widget'ı", "Saat, hava durumu, ezan vakti ve su kartı.", self.t_widget))
+        self.t_eyes = Toggle(c.get("notch_eyes", True), self.P)
+        v.addWidget(self.card("Notch Gözleri", "Boştayken çentik içinde fareyi izleyen gözler.", self.t_eyes))
+        self.ed_city = duckextra.CityCombo(c.get("prayer_city", "Istanbul"))
+        v.addWidget(self.card("Şehir (Ezan Vakti ve Hava Durumu)", "Listeden seçin ya da yazmaya başlayın", self.ed_city))
+        self.ed_ai = QLineEdit(c.get("ai_api_key", ""))
+        self.ed_ai.setEchoMode(QLineEdit.Password)
+        v.addWidget(self.card("OpenAI API Anahtarı (İsteğe Bağlı)", "'Sor' sekmesinde yapay zeka yanıtları için.", self.ed_ai))
+        v.addWidget(self.section("Genel Davranış"))
         self.t_hide = Toggle(c["autohide"], self.P)
         v.addWidget(self.card("Otomatik gizle",
                               "Dock gizlenir, ekran kenarında küçük bir sekme kalır.", self.t_hide))
@@ -4016,6 +5474,23 @@ class SettingsDialog(QDialog):
         c["show_battery"] = self.t_bat.isChecked()
         c["show_clock"] = self.t_clock.isChecked()
         c["sensor_url"] = self.ed_url.text().strip() or DEFAULTS["sensor_url"]
+        c["ui_mode"] = "notch" if self.t_notch.isChecked() else "dock"
+        c["notch_dock"] = self.t_ndock.isChecked()
+        c["desktop_widget"] = self.t_widget.isChecked()
+        c["notch_eyes"] = self.t_eyes.isChecked()
+        old_city = c.get("prayer_city")
+        c["prayer_city"] = self.ed_city.text().strip() or "Istanbul"
+        c["ai_api_key"] = self.ed_ai.text().strip()
+        if self.dock.notch is not None:
+            if c["prayer_city"] != old_city:
+                self.dock.notch.prayer_key = None
+                self.dock.notch.weather_at = 0.0
+                self.dock.notch._load_prayers()
+                self.dock.notch._load_weather()
+            if hasattr(self.dock.notch, "widget") and c["desktop_widget"] and self.dock.notch.isVisible():
+                self.dock.notch.widget.show()
+            else:
+                getattr(self.dock.notch, "widget", None) and self.dock.notch.widget.hide()
         self.dock.apply_settings()
 
 
@@ -4042,14 +5517,24 @@ def main():
         cfg["autostart"] = True
         save_cfg(cfg)
     dock = Dock(cfg)
-    dock.show()
-    if cfg["autohide"]:
-        QTimer.singleShot(1500, lambda: dock.slide(False))
+    if cfg.get("ui_mode", "notch") == "notch":
+        dock.set_mode(True)
+    else:
+        dock.show()
+        if cfg["autohide"]:
+            QTimer.singleShot(1500, lambda: dock.slide(False))
+    hk = HotkeyFilter(dock.hotkey_pin)
+    app.installNativeEventFilter(hk)
 
     tray = QSystemTrayIcon(app_icon(), app)
     tray.setToolTip(APP)
     menu = QMenu()
-    menu.addAction("Dock'u göster", lambda: dock.slide(True))
+    menu.addAction("Notch'u Aç", dock.open_notch)
+    act_notch = menu.addAction("Çentik Modu")
+    act_notch.setCheckable(True)
+    act_notch.setChecked(cfg.get("ui_mode", "notch") == "notch")
+    act_notch.toggled.connect(lambda on: (cfg.update({"ui_mode": "notch" if on else "dock"}), save_cfg(cfg), dock.set_mode(on)))
+    dock._tray_notch_act = act_notch
     menu.addAction("Uygulama ekle…", dock.pick_app)
     menu.addAction("Klasör ekle…", dock.pick_folder)
     menu.addAction("Ayarlar…", dock.open_settings)
@@ -4138,6 +5623,10 @@ def main():
     dock.remove_appbar()
     lock.unlock()
     sys.exit(code)
+
+
+import duckextra                                  # ek özellikler
+duckextra.install(sys.modules[__name__])
 
 
 if __name__ == "__main__":
