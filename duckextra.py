@@ -1,14 +1,13 @@
-"""Ek özellikler: hatırlatıcılar, canlı çentik, pano, notlar, komut kutusu,
-ayarlar, odak istatistiği ve tam ekranda gizlenme."""
+"""Ek özellikler: hatırlatıcılar, canlı çentik (ekolayzır), pano, notlar, ayarlar ve tam ekranda gizlenme."""
 import array, ctypes, math, random, sys, time
 from PySide6.QtCore import Qt, QTimer, QRectF, QDateTime, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QCompleter, QDialog, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QLabel,
-                               QLineEdit, QListWidget, QPlainTextEdit, QPushButton, QSpinBox,
+                               QListWidget, QPlainTextEdit, QPushButton, QSpinBox,
                                QTabWidget, QVBoxLayout, QWidget)
 
-OPTIONAL = (("sys", "Sistem"), ("timer", "Sayaç"), ("water", "Su"), ("prayer", "Namaz"),
-            ("weather", "Hava"), ("shelf", "Raf"), ("cal", "Takvim"), ("ask", "Sor"))
+OPTIONAL = (("sys", "Sistem"), ("water", "Su"), ("prayer", "Namaz"),
+            ("weather", "Hava"), ("shelf", "Raf"), ("cal", "Takvim"))
 
 CITIES = """Adana Adıyaman Afyonkarahisar Ağrı Aksaray Amasya Ankara Antalya Ardahan Artvin Aydın Balıkesir
 Bartın Batman Bayburt Bilecik Bingöl Bitlis Bolu Burdur Bursa Çanakkale Çankırı Çorum Denizli Diyarbakır Düzce
@@ -174,7 +173,7 @@ class Extras:
     def __init__(self, app, notch):
         self.app, self.n, self.cfg = app, notch, notch.dock.cfg
         self.clips, self.said, self.panel = [], set(), None
-        self.water_at, self.timer_was_done, self.hidden, self.key_was = time.monotonic(), False, [], False
+        self.water_at, self.hidden, self.key_was = time.monotonic(), [], False
         self.toast = QLabel(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.toast.setAttribute(Qt.WA_ShowWithoutActivating)
         self.toast.setAlignment(Qt.AlignCenter)
@@ -224,8 +223,8 @@ class Extras:
     def apply_tabs(self):
         off = self.cfg.get("hidden_tabs", [])
         self.n.TABS = tuple(t for t in type(self.n).TABS if t[1] not in off)
-        if self.n.page in off:
-            self.n.page = "media"
+        if self.n.page not in [t[1] for t in self.n.TABS]:
+            self.n.page = self.n.TABS[0][1] if self.n.TABS else "tasks"
         # panel genişliği görünen sekme sayısına göre (içerik sığsın diye en az 600)
         self.n.PANEL_W = min(type(self.n).PANEL_W, max(600, 65 * len(self.n.TABS) + 100))
         self.n._apply_geo()
@@ -276,12 +275,6 @@ class Extras:
             if text.startswith(hm + " ") and not t.get("done") and (day, text) not in self.said:
                 self.said.add((day, text))
                 self.notify("Görev: " + text[6:])
-        done = getattr(self.n, "timer_done", False)
-        if done and not self.timer_was_done and self.n.timer_len >= 15 * 60:
-            focus = self.cfg.setdefault("focus", {})
-            focus[day] = focus.get(day, 0) + self.n.timer_len // 60
-            self.app.save_cfg(self.cfg)
-        self.timer_was_done = done
         if self.music():
             size = (112, 26)
         else:
@@ -293,17 +286,8 @@ class Extras:
             self.n.update()
         self.fullscreen()
 
-    def focus_text(self):
-        focus = self.cfg.get("focus", {})
-        today = QDateTime.currentDateTime()
-        week = sum(focus.get(today.addDays(-i).toString("yyyy-MM-dd"), 0) for i in range(7))
-        return f"Odak: bugün {focus.get(today.toString('yyyy-MM-dd'), 0)} dk · son 7 gün {week} dk"
-
     def live(self):
         """Kapalı çentikte gösterilecek bilgi; yoksa boş."""
-        if getattr(self.n, "timer_end", 0):
-            s = self.n._remaining()
-            return f"⏱ {s // 60:02d}:{s % 60:02d}"
         nxt = self.next_prayer()
         if nxt and nxt[1] <= 30:
             return f"☾ {nxt[0]} {nxt[1]} dk"
@@ -349,11 +333,11 @@ class Extras:
         self.panel.show()
         self.panel.raise_()
         self.panel.activateWindow()
-        self.panel.cmd.setFocus()
+        self.panel.note.setFocus()
 
 
 class Panel(QDialog):
-    """Komut kutusu + notlar, pano ve ayarlar."""
+    """Notlar, pano ve ayarlar."""
 
     def __init__(self, x):
         super().__init__(None, Qt.WindowStaysOnTopHint)
@@ -362,11 +346,6 @@ class Panel(QDialog):
         self.setWindowTitle("DuckDock Paneli")
         self.resize(480, 560)
         root = QVBoxLayout(self)
-        self.cmd = QLineEdit(placeholderText="Hesap, komut veya soru yazıp Enter’a basın")
-        self.out = QLabel(wordWrap=True)
-        self.cmd.returnPressed.connect(self.run)
-        root.addWidget(self.cmd)
-        root.addWidget(self.out)
         tabs = QTabWidget()
         root.addWidget(tabs)
 
@@ -415,19 +394,10 @@ class Panel(QDialog):
         tabs.addTab(page, "Ayarlar")
 
         row = QHBoxLayout()
-        row.addWidget(QLabel(x.focus_text()))
         row.addStretch()
         save = QPushButton("Kaydet", autoDefault=False, clicked=self.close)
         row.addWidget(save)
         root.addLayout(row)
-
-    def run(self):
-        text = self.cmd.text().strip()
-        if text:
-            self.x.n._run_ask(text)
-            self.out.setText(self.x.n.ask_answer)
-            QTimer.singleShot(4000, self, lambda: self.out.setText(self.x.n.ask_answer))
-            self.cmd.clear()
 
     def done(self, r):                       # kapatırken (Esc dahil) kaydet
         cfg = self.x.cfg

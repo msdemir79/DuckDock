@@ -3,6 +3,8 @@ import sys, os, json, math, random, tempfile, time, subprocess, re, threading, u
 import ctypes
 from pathlib import Path
 
+import ducklog
+
 from PySide6.QtCore import (Qt, QTimer, QRectF, QPointF, QPropertyAnimation, QEasingCurve,
                             QFileInfo, QLockFile, QSize, QPoint, QStandardPaths, Property,
                             QDateTime, QLocale, QUrl, QObject, Signal, QAbstractNativeEventFilter)
@@ -12,12 +14,12 @@ from PySide6.QtGui import (QPainter, QColor, QPixmap, QIcon, QPen, QFont, QFontM
 from PySide6.QtWidgets import (QApplication, QWidget, QMenu, QFileDialog, QDialog,
                                QVBoxLayout, QHBoxLayout, QListWidget, QPushButton,
                                QSlider, QLabel, QColorDialog, QComboBox, QAbstractButton,
-                               QStackedWidget, QScrollArea, QFrame, QLineEdit,
+                               QStackedWidget, QScrollArea, QFrame, QLineEdit, QPlainTextEdit,
                                QFileIconProvider, QMessageBox, QSystemTrayIcon, QListWidgetItem,
                                QGraphicsDropShadowEffect, QInputDialog)
 
 APP = "DuckDock"
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.4.0"
 LEGACY_APP = "TopDock"
 CFG_DIR = Path(os.environ.get("APPDATA", str(Path.home()))) / APP
 CFG_FILE = CFG_DIR / "settings.json"
@@ -79,31 +81,68 @@ DEFAULTS = {
     "tasks": [],
     "shelf": [],
     "prayer_city": "Istanbul",
-    "ai_api_key": "",            # [{"text": ..., "done": ...}] notch görev sayfası
 }
 
 
 # ======================================================================
 #  Yapılandırma
 # ======================================================================
+CFG_BACKUP = CFG_FILE.with_suffix(".json.bak")
+
+
+def _cfg_read(path):
+    """Ayar dosyasını okur; yoksa ya da bozuksa None döner (hatayı loglar)."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except FileNotFoundError:
+        return None
+    except Exception:
+        ducklog.log_exc("load_cfg: " + str(path))
+        return None
+
+
 def load_cfg():
     cfg = dict(DEFAULTS)
-    try:
-        cfg.update(json.loads(CFG_FILE.read_text(encoding="utf-8")))
-    except Exception:
-        pass
+    data = _cfg_read(CFG_FILE)
+    if data is None and CFG_BACKUP.exists():        # bozuk ayarda son iyi yedekten dön
+        data = _cfg_read(CFG_BACKUP)
+        if data is not None:
+            ducklog.get_logger().warning("Ayarlar yedekten yüklendi: %s", CFG_BACKUP)
+    if data:
+        cfg.update(data)
     if "show_settings" in cfg:                      # eski sürümden geçiş
         if cfg.pop("show_settings") is False:
             cfg["gear_mode"] = "never"
+    for key in ("ai_api_key", "focus"):              # 1.4.0: kaldırılan özelliklerin ayarları
+        cfg.pop(key, None)
+    hid = cfg.get("hidden_tabs")
+    if isinstance(hid, list):                       # kaldırılan sekmelerin ayar izini düş
+        cfg["hidden_tabs"] = [t for t in hid if t not in ("timer", "ask")]
     return cfg
 
 
+_CFG_LOCK = threading.Lock()
+
+
 def save_cfg(cfg):
+    """Ayarları atomik yazar (tmp → yedek → os.replace); yarım dosya oluşmaz."""
     try:
-        CFG_DIR.mkdir(parents=True, exist_ok=True)
-        CFG_FILE.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+        with _CFG_LOCK:
+            CFG_DIR.mkdir(parents=True, exist_ok=True)
+            data = json.dumps(cfg, ensure_ascii=False, indent=2)
+            tmp = CFG_FILE.with_suffix(".json.tmp")
+            tmp.write_text(data, encoding="utf-8")
+            if CFG_FILE.exists():
+                try:
+                    old = json.loads(CFG_FILE.read_text(encoding="utf-8"))
+                    if isinstance(old, dict):              # bozuk dosyayı iyi yedeğin üstüne yazma
+                        CFG_BACKUP.write_bytes(CFG_FILE.read_bytes())
+                except Exception:
+                    pass
+            os.replace(tmp, CFG_FILE)
     except Exception:
-        pass
+        ducklog.log_exc("save_cfg")
 
 
 def set_autostart(enable):
@@ -1308,7 +1347,6 @@ class Dock(QWidget):
         self.setAcceptDrops(True)
         self.lyrics = []
         self.lyrics_key = None
-        self.ask_answer = "Komut yazın: 'ses 40', 'sayaç 10', '25*4=' veya soru sorun."
         self.setAcceptDrops(True)
 
         self.gear_pix = make_gear_pix()
@@ -3439,9 +3477,9 @@ class Notch(QWidget):
     İmleç çekilince ya da dışarı tıklanınca kendini toplar; Ctrl+Alt+N sabitler."""
     PILL_W, PILL_H = 176, 34
     PANEL_W, PANEL_H = 740, 248
-    TABS = (("Müzik", "music"), ("Sistem", "sys"), ("Görevler", "tasks"), ("Sayaç", "timer"),
+    TABS = (("Müzik", "music"), ("Sistem", "sys"), ("Görevler", "tasks"),
             ("Su", "water"), ("Namaz", "prayer"), ("Hava", "weather"), ("Raf", "shelf"),
-            ("Takvim", "cal"), ("Sor", "ask"))
+            ("Takvim", "cal"))
 
     def __init__(self, dock):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
@@ -3454,7 +3492,6 @@ class Notch(QWidget):
         self.lyrics = []
         self.lyrics_key = None
         self.widget = DeskWidget(self)
-        self.ask_answer = "Komut yazın: 'ses 40', 'sayaç 10', '25*4=' veya soru sorun."
         self.k = 0.0                 # 0 = hap, 1 = panel
         self.k_to = 0.0
         self.pinned = False
@@ -3492,8 +3529,6 @@ class Notch(QWidget):
         self.watch.setInterval(100)
         self.watch.timeout.connect(self._watch)
 
-        self.timer_len = self.timer_left = 25 * 60
-        self.timer_end, self.timer_done = 0.0, False
         if not hasattr(self, "prayers"):
             self.prayers = {}
         if not hasattr(self, "weather"):
@@ -3553,58 +3588,6 @@ class Notch(QWidget):
                 break
         return cur
 
-    def _run_ask(self, prompt):
-        p = prompt.strip()
-        low = p.lower()
-        if low.startswith(("ses ", "volume ")):
-            nums = re.findall(r"\d+", low)
-            if nums:
-                v = endpoint_volume(0, set_pct=int(nums[0]))
-                if v:
-                    self.dock.vol = v
-                self.ask_answer = f"Ses düzeyi %{nums[0]} olarak ayarlandı."
-                return
-        if low.startswith(("sayaç ", "sayac ", "timer ")):
-            nums = re.findall(r"\d+", low)
-            if nums:
-                self._timer_set(int(nums[0]))
-                self._timer_toggle()
-                self.page = "timer"
-                self.ask_answer = f"{nums[0]} dakikalık sayaç başlatıldı."
-                return
-        if low.startswith(("aç ", "ac ", "open ")):
-            target = p.split(" ", 1)[1].strip()
-            try:
-                os.startfile(target)
-                self.ask_answer = f"Açılıyor: {target}"
-            except Exception:
-                self.ask_answer = f"'{target}' bulunamadı."
-            return
-        if p.endswith("="):
-            expr = p[:-1].strip()
-            if re.match(r"^[\d\s\+\-\*\/\(\)\.]+$", expr) and "**" not in expr:
-                try:
-                    self.ask_answer = f"{expr} = {eval(expr)}"
-                    return
-                except Exception:
-                    pass
-        key = self.dock.cfg.get("ai_api_key", "").strip()
-        if not key:
-            self.ask_answer = "AI yanıtı için Ayarlar'dan API anahtarı ekleyin veya yerel komut kullanın."
-            return
-        self.ask_answer = "Düşünüyor…"
-        self.update()
-        def ai_work():
-            try:
-                body = json.dumps({"model": "gpt-4o-mini", "messages": [{"role": "user", "content": p}], "max_tokens": 180}).encode("utf-8")
-                req = urllib.request.Request("https://api.openai.com/v1/chat/completions", data=body, headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
-                with urllib.request.urlopen(req, timeout=15) as r:
-                    res = json.loads(r.read().decode("utf-8"))
-                self.ask_answer = res["choices"][0]["message"]["content"].strip()
-            except Exception as ex:
-                self.ask_answer = f"API hatası: {ex}"
-        threading.Thread(target=ai_work, daemon=True).start()
-
     # ---------- açma / kapama ----------
     def _apply_geo(self):
         g = QApplication.primaryScreen().geometry()
@@ -3647,17 +3630,6 @@ class Notch(QWidget):
         if self.page == "prayer" and self.k > 0.1 and self._slow % 10 == 0:
             self._load_prayers()
             self.update()
-        if self.page == "ask" and self.k > 0.1 and self._slow % 5 == 0:
-            self.update()
-        if self.timer_end:                           # sayaç bitişi
-            if now >= self.timer_end:
-                self.timer_end, self.timer_left, self.timer_done = 0.0, 0, True
-                QApplication.beep()
-                self.page = "timer"
-                self.set_open(True)
-                self._outside = -8000
-            if self.k > 0.1 and self._slow % 5 == 0:
-                self.update()
         if self._slow % 5 == 0:                      # saat
             dt = QDateTime.currentDateTime()
             loc = QLocale.system()
@@ -3706,29 +3678,7 @@ class Notch(QWidget):
                 self._outside = 0
 
     # ---------- yerleşim ----------
-    def _remaining(self):
-        if self.timer_end:
-            return max(0, int(self.timer_end - time.monotonic() + 0.999))
-        return int(self.timer_left)
-
-    def _timer_toggle(self):
-        if self.timer_end:
-            self.timer_left, self.timer_end = self._remaining(), 0.0
-        else:
-            self.timer_left = self.timer_left or self.timer_len
-            self.timer_end = time.monotonic() + self.timer_left
-        self.timer_done = False
-
-    def _timer_set(self, minutes):
-        self.timer_len = self.timer_left = minutes * 60
-        self.timer_end, self.timer_done = 0.0, False
-
     def _buttons(self):
-        if self.page == "timer":
-            return [("Duraklat" if self.timer_end else "Başlat", self._timer_toggle),
-                    ("Sıfırla", lambda: self._timer_set(self.timer_len // 60)),
-                    ("25 dk", lambda: self._timer_set(25)),
-                    ("5 dk mola", lambda: self._timer_set(5))]
         if self.page == "water":
             return [("+1 bardak", lambda: self._water_add(1)),
                     ("Geri al", lambda: self._water_add(-1))]
@@ -3860,43 +3810,28 @@ class Notch(QWidget):
                         self._text(p, r, str(day or ""), 9, color)
             return
         hero = QRectF(18, 46, W - 36, 116)
-        if self.page == "timer":
-            self._card(p, hero, "#7f1d1d", "#1f2937")
-            sec = self._remaining()
-            ring = QRectF(hero.x() + 30, hero.y() + 10, 96, 96)
+        n, goal = self._water(), self.dock.cfg.get("water_goal", 8)
+        self._card(p, hero, "#075985", "#0f172a")
+        self._text(p, QRectF(hero.x() + 20, hero.y() + 14, 160, 50), f"{n} / {goal}", 28, align=Qt.AlignLeft, bold=True)
+        msg = "Hedef tamam!" if n >= goal else f"{goal - n} bardak kaldı"
+        self._text(p, QRectF(hero.x() + 22, hero.y() + 72, 160, 22), msg, 10, "#bae6fd", Qt.AlignLeft)
+        step = (hero.width() - 210) / goal
+        for i in range(goal):
+            x, y = hero.x() + 200 + i * step, hero.y() + 28
+            gw = min(38, step - 8)
+            glass = QPainterPath()
+            glass.addPolygon(QPolygonF([QPointF(x, y), QPointF(x + gw, y),
+                                        QPointF(x + gw * .82, y + 60), QPointF(x + gw * .18, y + 60)]))
+            glass.closeSubpath()
+            if i < n:
+                p.save()
+                p.setClipPath(glass)
+                p.fillRect(QRectF(x, y + 12, gw, 50), QColor("#38bdf8"))
+                p.restore()
             p.setBrush(Qt.NoBrush)
-            p.setPen(QPen(QColor(255, 255, 255, 40), 9))
-            p.drawEllipse(ring)
-            p.setPen(QPen(QColor("#fb7185"), 9, Qt.SolidLine, Qt.RoundCap))
-            p.drawArc(ring, 90 * 16, -int(360 * 16 * sec / max(1, self.timer_len)))
-            self._text(p, ring, f"{sec // 60:02d}:{sec % 60:02d}", 16, bold=True)
-            state = "Süre doldu!" if self.timer_done else "Odaklanma sürüyor" if self.timer_end else "Hazır"
-            self._text(p, hero.adjusted(160, 26, 0, -52), state, 18, align=Qt.AlignLeft, bold=True)
-            self._text(p, hero.adjusted(160, 72, 0, 0), f"Toplam süre: {self.timer_len // 60} dakika",
-                       10, "#fecdd3", Qt.AlignLeft | Qt.AlignTop)
-        else:
-            n, goal = self._water(), self.dock.cfg.get("water_goal", 8)
-            self._card(p, hero, "#075985", "#0f172a")
-            self._text(p, QRectF(hero.x() + 20, hero.y() + 14, 160, 50), f"{n} / {goal}", 28, align=Qt.AlignLeft, bold=True)
-            msg = "Hedef tamam!" if n >= goal else f"{goal - n} bardak kaldı"
-            self._text(p, QRectF(hero.x() + 22, hero.y() + 72, 160, 22), msg, 10, "#bae6fd", Qt.AlignLeft)
-            step = (hero.width() - 210) / goal
-            for i in range(goal):
-                x, y = hero.x() + 200 + i * step, hero.y() + 28
-                gw = min(38, step - 8)
-                glass = QPainterPath()
-                glass.addPolygon(QPolygonF([QPointF(x, y), QPointF(x + gw, y),
-                                            QPointF(x + gw * .82, y + 60), QPointF(x + gw * .18, y + 60)]))
-                glass.closeSubpath()
-                if i < n:
-                    p.save()
-                    p.setClipPath(glass)
-                    p.fillRect(QRectF(x, y + 12, gw, 50), QColor("#38bdf8"))
-                    p.restore()
-                p.setBrush(Qt.NoBrush)
-                p.setPen(QPen(QColor("#e0f2fe"), 2))
-                p.drawPath(glass)
-        accent = "#e11d48" if self.page == "timer" else "#0284c7"
+            p.setPen(QPen(QColor("#e0f2fe"), 2))
+            p.drawPath(glass)
+        accent = "#0284c7"
         for i, (label, _) in enumerate(self._buttons()):
             r = L[f"act_{i}"]
             hot = self.hover == ("act", i)
@@ -3934,7 +3869,7 @@ class Notch(QWidget):
             bw = (W - 36 - 10) / 2
             L["bat_pill"] = QRectF(x0, py + 108, bw, 34)
             L["vol_pill"] = QRectF(x0 + bw + 10, py + 108, bw, 34)
-        elif self.page in ("timer", "water", "prayer", "weather", "cal"):
+        elif self.page in ("water", "prayer", "weather", "cal"):
             L["big"] = QRectF(x0, py + 8, x1 - x0, 76)
             n = len(self._buttons())
             for i in range(n):
@@ -3946,9 +3881,6 @@ class Notch(QWidget):
                 L[f"srow_{i}"] = QRectF(x0, y, x1 - x0, 28)
                 L[f"sdel_{i}"] = QRectF(x1 - 22, y + 7, 14, 14)
             L["sadd"] = QRectF(x0, py + 152, x1 - x0, 28)
-        elif self.page == "ask":
-            L["ask_box"] = QRectF(x0, py + 4, x1 - x0, 134)
-            L["ask_btn"] = QRectF(x0, py + 148, x1 - x0, 32)
         else:
             for i in range(5):
                 y = py + i * 30
@@ -4057,10 +3989,8 @@ class Notch(QWidget):
             self._paint_sys(p, L, fg, dim)
         elif self.page == "shelf":
             self._paint_shelf(p, L, fg, dim)
-        elif self.page in ("timer", "water", "prayer", "weather", "cal"):
+        elif self.page in ("water", "prayer", "weather", "cal"):
             self._paint_extra(p, L, fg, dim)
-        elif self.page == "ask":
-            self._paint_ask(p, L, fg, dim)
         else:
             self._paint_tasks(p, L, fg, dim)
 
@@ -4288,22 +4218,6 @@ class Notch(QWidget):
         p.setPen(dim)
         p.drawText(add, Qt.AlignCenter, "+  Rafa dosya ekle")
 
-    def _paint_ask(self, p, L, fg, dim):
-        box = L["ask_box"]
-        self._card(p, box, "#4c1d95", "#0c4a6e")
-        self._text(p, box.adjusted(14, 10, -14, 0), "✦  DuckDock'a sor", 13, "#f5d0fe",
-                   Qt.AlignLeft | Qt.AlignTop, True)
-        p.setFont(self.sfont)
-        p.setPen(QColor("#ffffff"))
-        p.drawText(box.adjusted(14, 42, -14, -10), Qt.AlignLeft | Qt.AlignTop | Qt.TextWordWrap, self.ask_answer)
-        btn = L["ask_btn"]
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor("#a855f7" if self.hover == ("ask", None) else "#7c3aed"))
-        p.drawRoundedRect(btn, 8, 8)
-        p.setFont(self.mfont)
-        p.setPen(QColor(255, 255, 255))
-        p.drawText(btn, Qt.AlignCenter, "Komut Yaz veya DuckDock'a Sor…")
-
     def _paint_tasks(self, p, L, fg, dim):
         tasks = self.dock.cfg.get("tasks", [])
         vis = tasks[:5]
@@ -4400,7 +4314,7 @@ class Notch(QWidget):
                 return ("mute", None)
             if L["bat_pill"].contains(pos):
                 return ("bat", None)
-        elif self.page in ("timer", "water", "prayer", "weather", "cal"):
+        elif self.page in ("water", "prayer", "weather", "cal"):
             for i in range(len(self._buttons())):
                 if L[f"act_{i}"].contains(pos):
                     return ("act", i)
@@ -4413,9 +4327,6 @@ class Notch(QWidget):
                     return ("srow", i)
             if L["sadd"].contains(pos):
                 return ("sadd", None)
-        elif self.page == "ask":
-            if L["ask_btn"].contains(pos):
-                return ("ask", None)
         else:
             tasks = self.dock.cfg.get("tasks", [])
             for i in range(min(5, len(tasks))):
@@ -4490,6 +4401,29 @@ class Notch(QWidget):
             self._del_task(arg)
         elif kind == "add":
             self._add_task()
+        elif kind == "srow":
+            shelf = self.dock.cfg.get("shelf", [])
+            if 0 <= arg < len(shelf):
+                try:
+                    os.startfile(shelf[arg])
+                except Exception:
+                    ducklog.log_exc("shelf aç")
+        elif kind == "sdel":
+            shelf = self.dock.cfg.get("shelf", [])
+            if 0 <= arg < len(shelf):
+                del shelf[arg]
+                save_cfg(self.dock.cfg)
+                self.hover = None
+                self.update()
+        elif kind == "sadd":
+            files, _ = QFileDialog.getOpenFileNames(self, "Rafa dosya ekle")
+            if files:
+                shelf = self.dock.cfg.setdefault("shelf", [])
+                for f in files:
+                    if f not in shelf:
+                        shelf.insert(0, f)
+                save_cfg(self.dock.cfg)
+                self.update()
 
     # ---------- eylemler ----------
     def _media_cmd(self, name):
@@ -4790,7 +4724,7 @@ class UpdateChecker(QObject):
 # ======================================================================
 #  Ayarlar penceresi
 # ======================================================================
-NAV_GLYPHS = ["", "", "", "", ""]
+NAV_GLYPHS = ["", "", "", "", "", ""]
 ROW_GLYPHS = {"up": ("", "↑"), "down": ("", "↓"), "del": ("", "✕")}
 
 _icon_family = None
@@ -5014,7 +4948,7 @@ class Ghost(QWidget):
 
 
 class SettingsDialog(QDialog):
-    PAGES = ["Öğeler", "Görünüm", "Davranış", "Bilgi ve Medya", "Hakkında"]
+    PAGES = ["Öğeler", "Görünüm", "Davranış", "Bilgi ve Medya", "Tanılama", "Hakkında"]
     THEMES = [("Otomatik (sistem temasını izle)", "auto"), ("Açık", "light"),
               ("Koyu", "dark"), ("Özel renk", "custom")]
     GEARS = [("Her zaman göster", "always"), ("Fareyle gelince göster", "hover"),
@@ -5081,7 +5015,7 @@ class SettingsDialog(QDialog):
         self.stack = QStackedWidget()
         right.addWidget(self.stack, 1)
         for pg in (self.page_items(), self.page_look(), self.page_behavior(),
-                   self.page_info(), self.page_about()):
+                   self.page_info(), self.page_diag(), self.page_about()):
             self.stack.addWidget(self.scroll(pg))
         root.addLayout(right, 1)
 
@@ -5098,7 +5032,6 @@ class SettingsDialog(QDialog):
             t.toggled.connect(lambda _=False: self.schedule())
         self.ed_url.editingFinished.connect(self.schedule)
         self.ed_city.editingFinished.connect(self.schedule)
-        self.ed_ai.editingFinished.connect(self.schedule)
         for nt in (self.t_notch, self.t_ndock, self.t_widget, self.t_eyes):
             nt.toggled.connect(lambda _=False: self.schedule())
 
@@ -5281,9 +5214,6 @@ class SettingsDialog(QDialog):
         v.addWidget(self.card("Notch Gözleri", "Boştayken çentik içinde fareyi izleyen gözler.", self.t_eyes))
         self.ed_city = duckextra.CityCombo(c.get("prayer_city", "Istanbul"))
         v.addWidget(self.card("Şehir (Ezan Vakti ve Hava Durumu)", "Listeden seçin ya da yazmaya başlayın", self.ed_city))
-        self.ed_ai = QLineEdit(c.get("ai_api_key", ""))
-        self.ed_ai.setEchoMode(QLineEdit.Password)
-        v.addWidget(self.card("OpenAI API Anahtarı (İsteğe Bağlı)", "'Sor' sekmesinde yapay zeka yanıtları için.", self.ed_ai))
         v.addWidget(self.section("Genel Davranış"))
         self.t_hide = Toggle(c["autohide"], self.P)
         v.addWidget(self.card("Otomatik gizle",
@@ -5349,12 +5279,71 @@ class SettingsDialog(QDialog):
         v.addStretch()
         return w
 
+    def page_diag(self):
+        """Tanılama: sürüm bilgileri, dosya yolları ve son log satırları."""
+        import platform
+        w, v = self.page()
+        v.addWidget(self.section("Sürüm bilgileri"))
+        info = QLabel(f"{APP} {APP_VERSION}  ·  Python {platform.python_version()}  ·  "
+                      f"{platform.system()} {platform.release()}")
+        info.setObjectName("sub")
+        info.setWordWrap(True)
+        info.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        box = QFrame()
+        box.setObjectName("card")
+        bl = QVBoxLayout(box)
+        bl.setContentsMargins(18, 14, 18, 14)
+        bl.addWidget(info)
+        v.addWidget(box)
+        v.addWidget(self.section("Dosyalar"))
+        paths = QLabel(f"Ayarlar: {CFG_FILE}\nYedek: {CFG_BACKUP}\nLog: {ducklog.log_path()}")
+        paths.setObjectName("sub")
+        paths.setWordWrap(True)
+        paths.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        box2 = QFrame()
+        box2.setObjectName("card")
+        bl2 = QVBoxLayout(box2)
+        bl2.setContentsMargins(18, 14, 18, 14)
+        bl2.addWidget(paths)
+        v.addWidget(box2)
+        v.addWidget(self.section("Son log satırları"))
+        self.diag_text = QPlainTextEdit()
+        self.diag_text.setReadOnly(True)
+        self.diag_text.setMinimumHeight(220)
+        self.diag_text.setStyleSheet(
+            "QPlainTextEdit { background: %s; color: %s; border: 1px solid %s; border-radius: 6px; "
+            "padding: 8px; font-family: Consolas; font-size: 12px; }"
+            % (self.P["card"], self.P["text"], self.P["border"]))
+        self.diag_text.setPlainText(ducklog.tail(80) or "(henüz log yok)")
+        v.addWidget(self.diag_text)
+        row = QHBoxLayout()
+        for text, fn in (("Yenile", self.refresh_diag), ("Panoya kopyala", self.copy_diag),
+                         ("Log klasörünü aç", self.open_log_folder)):
+            b = QPushButton(text)
+            b.clicked.connect(lambda _=False, f=fn: f())
+            row.addWidget(b)
+        row.addStretch()
+        v.addLayout(row)
+        v.addStretch()
+        return w
+
+    def refresh_diag(self):
+        if hasattr(self, "diag_text"):
+            self.diag_text.setPlainText(ducklog.tail(80) or "(henüz log yok)")
+
+    def copy_diag(self):
+        if hasattr(self, "diag_text"):
+            QApplication.clipboard().setText(self.diag_text.toPlainText())
+
+    def open_log_folder(self):
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(ducklog.log_path()).parent)))
+
     def page_about(self):
         w, v = self.page()
         ic = QLabel()
         ic.setPixmap(app_icon().pixmap(72, 72))
         ic.setAlignment(Qt.AlignCenter)
-        lbl = QLabel(f"{APP}\nWindows için üst orta dock + görev çubuğu.\n\n"
+        lbl = QLabel(f"{APP} {APP_VERSION}\nWindows için çentik, dock ve görev çubuğu.\n\n"
                      f"Ayarlar dosyası:\n{CFG_FILE}")
         lbl.setObjectName("sub")
         lbl.setWordWrap(True)
@@ -5480,7 +5469,6 @@ class SettingsDialog(QDialog):
         c["notch_eyes"] = self.t_eyes.isChecked()
         old_city = c.get("prayer_city")
         c["prayer_city"] = self.ed_city.text().strip() or "Istanbul"
-        c["ai_api_key"] = self.ed_ai.text().strip()
         if self.dock.notch is not None:
             if c["prayer_city"] != old_city:
                 self.dock.notch.prayer_key = None
@@ -5501,6 +5489,11 @@ def app_icon():
 
 
 def main():
+    try:
+        ducklog.install()
+        ducklog.get_logger().info("%s %s başlatılıyor", APP, APP_VERSION)
+    except Exception:
+        pass
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     app.setApplicationName(APP)
@@ -5515,7 +5508,7 @@ def main():
     cfg = load_cfg()
     if had_legacy and not cfg["autostart"]:
         cfg["autostart"] = True
-        save_cfg(cfg)
+    save_cfg(cfg)                                  # eski anahtarları diskten de temizle
     dock = Dock(cfg)
     if cfg.get("ui_mode", "notch") == "notch":
         dock.set_mode(True)
