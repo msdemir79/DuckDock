@@ -2,6 +2,33 @@
 
 DuckDock'un önemli değişiklikleri bu dosyada tutulur. Sürümler `MAJOR.MINOR.PATCH` biçimini izler; tarihler ISO 8601 (YYYY-AA-GG) düzenindedir. En yeni sürüm en üsttedir.
 
+## [1.5.0] - 2026-12-27
+
+**Özellik turu: hava efektleri, zengin sistem ekranı, tek ayar merkezi, genie animasyonu**
+
+### Eklenenler
+
+- **Hava efektleri (`duckweather.py`):** Çentik > Hava sekmesindeki ana kart artık gökyüzü durumuna göre canlı: Yağmurlu (eğik yağmur), Sağanak (yoğun yağmur + sıçrama), Fırtına (şimşek çakması + yağmur), Karlı (kar taneleri), Sisli (sis şeritleri), Bulutlu (kayan bulutlar), Açık (güneş parıltısı). Kart gradyanı da duruma göre değişiyor; `weather_style()` gradyanı, `paint_weather_effect()` animasyonu üretir. Animasyon yalnızca Hava sekmesi açıkken çalışır.
+- **Zengin Sistem ekranı (`ducksys.py`):** Dört halka (CPU, RAM, Sıcaklık, Fan) ve 2 satır × 4 döşeme: Disk (kullanım % + boş alan), Bellek (kullanılan/toplam), Çalışma süresi, Süreç sayısı, Ağ (↓ indirme, ↑ yükleme hızı), Pil, Ses, Çekirdek/iş parçacığı sayısı. Ağ hızı `ctypes` + `GetIfTable` (iphlpapi) ile ölçülür; bellek, disk, çalışma süresi ve süreç sayısı da bu modülden gelir. `ducksys.py` PySide6 bağımlılığı olmadan çalışır.
+- **Tek ayar merkezi:** Ayarlar penceresi sekiz sayfaya ayrıldı: Öğeler, Görünüm, Çentik, Dock, Hatırlatıcılar, Bilgi ve Medya, Tanılama, Hakkında.
+  - Yeni **Çentik** sayfası: Çentik Modu, Alt Dock, Masaüstü Widget'ı, Notch Gözleri, Üzerine gelince aç, şehir ve Çentikte görünen sekmeler (Sistem, Su, Namaz, Hava, Raf, Takvim).
+  - Yeni **Hatırlatıcılar** sayfası: günlük su hedefi, su hatırlatma aralığı (0 = kapalı), namaz vakti uyarısı, tam ekran uygulamalarda gizlen.
+  - `Ctrl+Shift+Space` komut paneli artık yalnızca **Notlar** ve **Pano** sekmelerinden oluşuyor; hatırlatıcı, şehir ve sekme ayarları Ayarlar penceresine taşındı.
+- **Genie animasyonu (`duckfx.py`):** Küçültme, geri yükleme ve kapatmada macOS tarzı genie (dilimli huni) efekti. `GenieGhost`, pencere görüntüsünü yatay dilimlerle dock ikonuna doğru daraltır; geri yüklemede aynı hareketin tersi oynatılır. Küçültmede dock ikonu ayrıca zıplar.
+
+### Değişenler
+
+- **Tüm ayarlar `DEFAULTS` içinde:** `hidden_tabs`, `water_goal`, `remind_water`, `remind_prayer`, `hide_fullscreen`, `desktop_widget`, `notch_dock`, `note`, `water`, `prayer_cache` ve `widget_pos` varsayılan değerleriyle eklendi. Ölü `cfg_version` anahtarı yüklenirken temizleniyor; `hidden_tabs` içindeki kaldırılmış sekme izleri de ayıklanıyor.
+- **Ayarlar penceresi:** Eski "Davranış" sayfası "Dock" olarak sadeleştirildi; çentik ve hatırlatıcı ayarları kendi sayfalarına ayrıldı. Su hedefi, hatırlatma aralıkları ve tam ekran gizlenme artık `Ayarlar > Hatırlatıcılar` sayfasında.
+- **Sürüm:** `APP_VERSION` 1.5.0'a yükseltildi.
+- **Dokümantasyon:** README ve CHANGELOG 1.5.0 özellikleriyle güncellendi.
+
+### Düzeltilenler
+
+- **`apply_tabs`:** 1.4.0 sonrasında gizlenen sekme seçiliyken geçersiz `"media"` sayfasına düşülmesi düzeltildi; artık ilk görünür sekme seçiliyor.
+- **Raf:** Raf tıklamaları (dosyayı açma, raftan kaldırma, dosya ekleme) düzeltildi.
+- **Ayar penceresi:** Yeni sayfalarla ilgili artık kod ve sinyal bağlantıları temizlendi.
+
 ## [1.4.0] - 2026-12-27
 
 **Faz 0 — Temizlik, günlükleme ve belgeleme**

@@ -4,6 +4,9 @@ import ctypes
 from pathlib import Path
 
 import ducklog
+import duckweather
+import ducksys
+import duckfx
 
 from PySide6.QtCore import (Qt, QTimer, QRectF, QPointF, QPropertyAnimation, QEasingCurve,
                             QFileInfo, QLockFile, QSize, QPoint, QStandardPaths, Property,
@@ -12,14 +15,14 @@ from PySide6.QtGui import (QPainter, QColor, QPixmap, QIcon, QPen, QFont, QFontM
                            QPolygonF, QPainterPath, QFontDatabase, QImage, qGray,
                            QLinearGradient, QDesktopServices, QCursor)
 from PySide6.QtWidgets import (QApplication, QWidget, QMenu, QFileDialog, QDialog,
-                               QVBoxLayout, QHBoxLayout, QListWidget, QPushButton,
+                               QVBoxLayout, QHBoxLayout, QGridLayout, QListWidget, QPushButton,
                                QSlider, QLabel, QColorDialog, QComboBox, QAbstractButton,
                                QStackedWidget, QScrollArea, QFrame, QLineEdit, QPlainTextEdit,
                                QFileIconProvider, QMessageBox, QSystemTrayIcon, QListWidgetItem,
-                               QGraphicsDropShadowEffect, QInputDialog)
+                               QGraphicsDropShadowEffect, QInputDialog, QCheckBox, QSpinBox)
 
 APP = "DuckDock"
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.5.0"
 LEGACY_APP = "TopDock"
 CFG_DIR = Path(os.environ.get("APPDATA", str(Path.home()))) / APP
 CFG_FILE = CFG_DIR / "settings.json"
@@ -81,6 +84,17 @@ DEFAULTS = {
     "tasks": [],
     "shelf": [],
     "prayer_city": "Istanbul",
+    "notch_dock": True,         # çentik modunda alttaki dock
+    "desktop_widget": True,     # masaüstü widget'ı
+    "hidden_tabs": [],          # gizlenen çentik sekmeleri (pid listesi)
+    "hide_fullscreen": True,    # tam ekran uygulamada gizlen
+    "water_goal": 8,            # günlük su hedefi (bardak)
+    "remind_water": 60,         # su hatırlatma aralığı dakika; 0 = kapalı
+    "remind_prayer": 10,        # namaz vaktinden kaç dk önce uyarılsın; 0 = kapalı
+    "note": "",
+    "water": {},                # {"day": "yyyy-aa-gg", "n": sayı}
+    "prayer_cache": {},         # {"key": [tarih, şehir], "times": {...}}
+    "widget_pos": None,         # masaüstü widget konumu [x, y]
 }
 
 
@@ -114,7 +128,7 @@ def load_cfg():
     if "show_settings" in cfg:                      # eski sürümden geçiş
         if cfg.pop("show_settings") is False:
             cfg["gear_mode"] = "never"
-    for key in ("ai_api_key", "focus"):              # 1.4.0: kaldırılan özelliklerin ayarları
+    for key in ("ai_api_key", "focus", "cfg_version"):   # kaldırılan/ölü ayar anahtarları
         cfg.pop(key, None)
     hid = cfg.get("hidden_tabs")
     if isinstance(hid, list):                       # kaldırılan sekmelerin ayar izini düş
@@ -2489,9 +2503,8 @@ class Dock(QWidget):
         pm, wr = grab_window(hwnd), window_rect(hwnd)
         if pm is not None and wr is not None:
             self.fx_cache[hwnd] = pm
-            Ghost(pm, wr, self._icon_grect(ci), False)
-        else:
-            self.bounce(ci)
+            duckfx.GenieGhost(pm, wr, self._icon_grect(ci), False)
+        self.bounce(ci)
         show_window(hwnd, 6)
 
     def fx_close(self, hwnds, ci):
@@ -2500,7 +2513,7 @@ class Dock(QWidget):
             return
         pm, wr = grab_window(hwnds[0]), window_rect(hwnds[0])
         if pm is not None and wr is not None:
-            Ghost(pm, wr, self._icon_grect(ci), False)
+            duckfx.GenieGhost(pm, wr, self._icon_grect(ci), False)
         for h in hwnds:
             self.fx_cache.pop(h, None)
             close_window(h)
@@ -2508,9 +2521,9 @@ class Dock(QWidget):
     def fx_restore(self, hwnd, ci):
         pm, wr = self.fx_cache.get(hwnd), normal_rect(hwnd)
         if pm is not None and wr is not None:
-            Ghost(pm, self._icon_grect(ci), wr, True,
-                  mid=lambda: activate_window(hwnd),
-                  done=lambda: self.fx_cache.pop(hwnd, None))
+            duckfx.GenieGhost(pm, self._icon_grect(ci), wr, True,
+                              mid=lambda: activate_window(hwnd),
+                              done=lambda: self.fx_cache.pop(hwnd, None))
         else:
             activate_window(hwnd)
             self.bounce(ci)
@@ -3528,6 +3541,11 @@ class Notch(QWidget):
         self.watch = QTimer(self)
         self.watch.setInterval(100)
         self.watch.timeout.connect(self._watch)
+        self.wx_timer = QTimer(self)                 # hava efekti (yalnızca Hava sekmesi açıkken)
+        self.wx_timer.setInterval(40)
+        self.wx_timer.timeout.connect(self.update)
+        self._sysinfo = {}
+        self.netmeter = ducksys.NetMeter()
 
         if not hasattr(self, "prayers"):
             self.prayers = {}
@@ -3624,12 +3642,30 @@ class Notch(QWidget):
         self.update()
 
     # ---------- periyodik gözlem ----------
+    def _update_sysinfo(self):
+        """Sistem sekmesi ayrıntıları: bellek, disk, çalışma süresi, süreç sayısı, ağ hızı."""
+        try:
+            self._sysinfo = {
+                "mem": ducksys.mem_info() or {},
+                "disk": ducksys.disk_info() or {},
+                "uptime": ducksys.uptime(),
+                "proc": ducksys.process_count(),
+                "net": self.netmeter.sample() or (0.0, 0.0),
+            }
+        except Exception:
+            pass
+
     def _watch(self):
         self._slow += 1
         now = time.monotonic()
         if self.page == "prayer" and self.k > 0.1 and self._slow % 10 == 0:
             self._load_prayers()
             self.update()
+        wx_on = self.page == "weather" and self.k > 0.1 and self.isVisible()
+        if wx_on and not self.wx_timer.isActive():
+            self.wx_timer.start()
+        elif not wx_on and self.wx_timer.isActive():
+            self.wx_timer.stop()
         if self._slow % 5 == 0:                      # saat
             dt = QDateTime.currentDateTime()
             loc = QLocale.system()
@@ -3658,6 +3694,7 @@ class Notch(QWidget):
                 self.update()
         if self._slow % 10 == 0:                     # veri: dock'un poll'ünü sürer
             self.dock.poll()
+            self._update_sysinfo()
             if self.k > 0.1:
                 self.update()
         if self.k > 0.9 and not self.pinned:         # imleç çekildi / dışarı tıklandı
@@ -3745,7 +3782,9 @@ class Notch(QWidget):
                 self._text(p, area, "Hava durumu bekleniyor…", color=soft)
                 return
             hero = QRectF(area.x(), area.y(), 230, 186)
-            self._card(p, hero, "#2563eb", "#0ea5e9")
+            wc1, wc2 = duckweather.weather_style(w["sky"])
+            self._card(p, hero, wc1, wc2)
+            duckweather.paint_weather_effect(p, hero, w["sky"], time.monotonic())
             self._icon(p, w["sky"], hero.right() - 52, hero.y() + 52, 64)
             self._text(p, hero.adjusted(16, 18, 0, -90), f"{w['temp']}°", 36, align=Qt.AlignLeft, bold=True)
             self._text(p, hero.adjusted(18, 112, 0, 0), w["sky"], 13, align=Qt.AlignLeft | Qt.AlignTop, bold=True)
@@ -3866,9 +3905,13 @@ class Notch(QWidget):
             centers = [W * k / 8 for k in (1, 3, 5, 7)]
             L["rings"] = [QRectF(cx - 37, ring_y - 37, 74, 74) for cx in centers]
             L["labels"] = [QRectF(cx - 70, ring_y + 42, 140, 16) for cx in centers]
-            bw = (W - 36 - 10) / 2
-            L["bat_pill"] = QRectF(x0, py + 108, bw, 34)
-            L["vol_pill"] = QRectF(x0 + bw + 10, py + 108, bw, 34)
+            tw = (x1 - x0 - 3 * 8) / 4
+            for row in range(2):
+                ty = py + 106 + row * 42
+                for i in range(4):
+                    L[f"tile_{row}_{i}"] = QRectF(x0 + i * (tw + 8), ty, tw, 38)
+            L["bat_tile"] = L["tile_1_1"]
+            L["vol_tile"] = L["tile_1_2"]
         elif self.page in ("water", "prayer", "weather", "cal"):
             L["big"] = QRectF(x0, py + 8, x1 - x0, 76)
             n = len(self._buttons())
@@ -4156,27 +4199,44 @@ class Notch(QWidget):
             p.setFont(self.sfont)
             p.setPen(dim)
             p.drawText(L["labels"][i], Qt.AlignHCenter | Qt.AlignVCenter, label)
-        fg, dim = QColor("#ffffff"), QColor("#cbd5e1")
-        self._card(p, L["bat_pill"], "#14532d", "#1e293b", 11)
-        self._card(p, L["vol_pill"], "#0e7490", "#1e293b", 11)
-        for r, v, col in ((L["bat_pill"], d.bat[0] if d.bat else 0, "#4ade80"),
-                          (L["vol_pill"], d.vol[0] if d.vol else 0, "#67e8f9")):
-            p.fillRect(QRectF(r.x() + 12, r.bottom() - 6, (r.width() - 24) * v / 100, 3), QColor(col))
-        p.setFont(self.sfont)
+        si = getattr(self, "_sysinfo", None) or {}
+        mem, disk = si.get("mem") or {}, si.get("disk") or {}
+        up, proc = si.get("uptime"), si.get("proc")
+        down, upb = si.get("net") or (0.0, 0.0)
         bat = d.bat
-        p.setPen(fg if bat else dim)
-        if bat:
-            pct, chg = bat
-            p.drawText(L["bat_pill"].adjusted(14, 0, -10, 0), Qt.AlignLeft | Qt.AlignVCenter,
-                       f"Pil %{pct}" + (" ⚡" if chg else ""))
-        else:
-            p.drawText(L["bat_pill"].adjusted(14, 0, -10, 0), Qt.AlignLeft | Qt.AlignVCenter,
-                       "Pil yok")
         vol = d.vol
-        muted = bool(vol and vol[1])
-        p.setPen(dim if muted else fg)
-        p.drawText(L["vol_pill"].adjusted(14, 0, -10, 0), Qt.AlignLeft | Qt.AlignVCenter,
-                   "Ses kapalı" if muted else f"Ses %{vol[0] if vol else 0}")
+        tiles = [
+            ("Disk " + str(disk.get("drive", "C:")),
+             "–" if not disk else
+             f"%{disk.get('pct', 0)} · {ducksys.fmt_bytes(disk.get('free', 0))} boş",
+             "#e2e8f0"),
+            ("Bellek",
+             "–" if not mem else
+             f"{ducksys.fmt_bytes(mem.get('used', 0))} / {ducksys.fmt_bytes(mem.get('total', 0))}",
+             "#e2e8f0"),
+            ("Çalışma süresi", "–" if up is None else ducksys.fmt_duration(up), "#e2e8f0"),
+            ("Süreç", "–" if proc is None else str(proc), "#e2e8f0"),
+            ("Ağ", f"↓{ducksys.fmt_speed(down)} ↑{ducksys.fmt_speed(upb)}", "#93c5fd"),
+            ("Pil", "Pil yok" if not bat else f"%{bat[0]}" + (" ⚡" if bat[1] else ""),
+             "#86efac" if bat else "#cbd5e1"),
+            ("Ses", "Sessiz" if (vol and vol[1]) else (f"%{vol[0]}" if vol else "–"), "#67e8f9"),
+            ("Çekirdek", f"{os.cpu_count() or '–'} iş parçacığı", "#e2e8f0"),
+        ]
+        fval = QFont(self.mfont)
+        fval.setPointSizeF(9.5)
+        for i, (label, value, col) in enumerate(tiles):
+            row, ci = divmod(i, 4)
+            r = L[f"tile_{row}_{ci}"]
+            self._card(p, r, "#1e293b", "#0f172a", 10)
+            p.setFont(self.sfont)
+            p.setPen(QColor("#94a3b8"))
+            p.drawText(QRectF(r.x() + 10, r.y() + 3, r.width() - 20, 13),
+                       Qt.AlignLeft | Qt.AlignVCenter, label)
+            p.setFont(fval)
+            p.setPen(QColor(col))
+            txt = QFontMetrics(fval).elidedText(value, Qt.ElideRight, int(r.width() - 20))
+            p.drawText(QRectF(r.x() + 10, r.y() + 16, r.width() - 20, 19),
+                       Qt.AlignLeft | Qt.AlignVCenter, txt)
 
 
     def _paint_shelf(self, p, L, fg, dim):
@@ -4310,9 +4370,9 @@ class Notch(QWidget):
             if L["vol_track"].adjusted(-4, -10, 4, 10).contains(pos):
                 return ("vol", None)
         elif self.page == "sys":
-            if L["vol_pill"].contains(pos):
+            if L["vol_tile"].contains(pos):
                 return ("mute", None)
-            if L["bat_pill"].contains(pos):
+            if L["bat_tile"].contains(pos):
                 return ("bat", None)
         elif self.page in ("water", "prayer", "weather", "cal"):
             for i in range(len(self._buttons())):
@@ -4724,7 +4784,7 @@ class UpdateChecker(QObject):
 # ======================================================================
 #  Ayarlar penceresi
 # ======================================================================
-NAV_GLYPHS = ["", "", "", "", "", ""]
+NAV_GLYPHS = ["", "", "", "", "", "", "", ""]
 ROW_GLYPHS = {"up": ("", "↑"), "down": ("", "↓"), "del": ("", "✕")}
 
 _icon_family = None
@@ -4889,66 +4949,9 @@ class Toggle(QAbstractButton):
         p.drawEllipse(QRectF(x, (self.height() - d) / 2, d, d))
 
 
-class Ghost(QWidget):
-    """Pencere görüntüsünü ikon↔pencere dikdörtgeni arasında ölçekleyip solduran efekt katmanı."""
-
-    _live = set()   # Python referansı yoksa GC animasyonu bitirmeden siler
-
-    def __init__(self, pm, src, dst, grow, mid=None, done=None):
-        super().__init__(None)
-        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
-                            | Qt.WindowDoesNotAcceptFocus)
-        self.setAttribute(Qt.WA_TranslucentBackground)
-        self.setAttribute(Qt.WA_ShowWithoutActivating)
-        self.pm = QPixmap.fromImage(pm) if isinstance(pm, QImage) else pm
-        self.src, self.dst, self.grow = QRectF(src), QRectF(dst), grow
-        self.mid, self.done = mid, done
-        self._mid_done = False
-        self.t = 0.0
-        u = self.src.united(self.dst).toRect().adjusted(-8, -8, 8, 8)
-        self.setGeometry(u)
-        self.timer = QTimer(self)
-        self.timer.setInterval(16)
-        self.timer.timeout.connect(self._step)
-        Ghost._live.add(self)
-        self.timer.start()
-        self.show()
-
-    def _step(self):
-        self.t += 16 / 240.0
-        if self.mid and not self._mid_done and self.t >= 0.45:
-            self._mid_done = True
-            self.mid()
-        if self.t >= 1.0:
-            self.timer.stop()
-            self.hide()
-            Ghost._live.discard(self)
-            if self.done:
-                self.done()
-            self.deleteLater()
-            return
-        self.update()
-
-    def paintEvent(self, e):
-        k = min(1.0, self.t)
-        k = k * k * (3 - 2 * k)
-        a, b = self.src, self.dst
-        r = QRectF(a.left() + (b.left() - a.left()) * k,
-                   a.top() + (b.top() - a.top()) * k,
-                   a.width() + (b.width() - a.width()) * k,
-                   a.height() + (b.height() - a.height()) * k)
-        p = QPainter(self)
-        p.setRenderHint(QPainter.SmoothPixmapTransform)
-        p.setOpacity(1.0 - k)
-        loc = r.translated(-self.x(), -self.y())
-        path = QPainterPath()
-        path.addRoundedRect(loc, 10, 10)
-        p.setClipPath(path)
-        p.drawPixmap(loc, self.pm, QRectF(self.pm.rect()))
-
-
 class SettingsDialog(QDialog):
-    PAGES = ["Öğeler", "Görünüm", "Davranış", "Bilgi ve Medya", "Tanılama", "Hakkında"]
+    PAGES = ["Öğeler", "Görünüm", "Çentik", "Dock", "Hatırlatıcılar", "Bilgi ve Medya",
+             "Tanılama", "Hakkında"]
     THEMES = [("Otomatik (sistem temasını izle)", "auto"), ("Açık", "light"),
               ("Koyu", "dark"), ("Özel renk", "custom")]
     GEARS = [("Her zaman göster", "always"), ("Fareyle gelince göster", "hover"),
@@ -5014,8 +5017,8 @@ class SettingsDialog(QDialog):
         right.addWidget(self.title)
         self.stack = QStackedWidget()
         right.addWidget(self.stack, 1)
-        for pg in (self.page_items(), self.page_look(), self.page_behavior(),
-                   self.page_info(), self.page_diag(), self.page_about()):
+        for pg in (self.page_items(), self.page_look(), self.page_notch(), self.page_behavior(),
+                   self.page_reminders(), self.page_info(), self.page_diag(), self.page_about()):
             self.stack.addWidget(self.scroll(pg))
         root.addLayout(right, 1)
 
@@ -5032,8 +5035,13 @@ class SettingsDialog(QDialog):
             t.toggled.connect(lambda _=False: self.schedule())
         self.ed_url.editingFinished.connect(self.schedule)
         self.ed_city.editingFinished.connect(self.schedule)
-        for nt in (self.t_notch, self.t_ndock, self.t_widget, self.t_eyes):
+        for nt in (self.t_notch, self.t_ndock, self.t_widget, self.t_eyes, self.t_hover,
+                   self.t_fullscreen):
             nt.toggled.connect(lambda _=False: self.schedule())
+        for b in self.tab_boxes.values():
+            b.toggled.connect(lambda _=False: self.schedule())
+        for sp in (self.sp_water_goal, self.sp_remind_water, self.sp_remind_prayer):
+            sp.valueChanged.connect(lambda _=0: self.schedule())
 
     def showEvent(self, e):
         super().showEvent(e)
@@ -5200,10 +5208,10 @@ class SettingsDialog(QDialog):
         v.addStretch()
         return w
 
-    def page_behavior(self):
+    def page_notch(self):
         c = self.dock.cfg
         w, v = self.page()
-        v.addWidget(self.section("Çentik ve Konum"))
+        v.addWidget(self.section("Çentik"))
         self.t_notch = Toggle(c.get("ui_mode", "notch") == "notch", self.P)
         v.addWidget(self.card("Çentik Modu", "Ekranın üst ortasında dinamik çentik kullan.", self.t_notch))
         self.t_ndock = Toggle(c.get("notch_dock", True), self.P)
@@ -5212,9 +5220,38 @@ class SettingsDialog(QDialog):
         v.addWidget(self.card("Masaüstü Widget'ı", "Saat, hava durumu, ezan vakti ve su kartı.", self.t_widget))
         self.t_eyes = Toggle(c.get("notch_eyes", True), self.P)
         v.addWidget(self.card("Notch Gözleri", "Boştayken çentik içinde fareyi izleyen gözler.", self.t_eyes))
+        self.t_hover = Toggle(c.get("notch_hover_open", True), self.P)
+        v.addWidget(self.card("Üzerine gelince aç",
+                              "Kapalıysa çentik yalnızca tıklayınca açılır. Ctrl+Alt+N sabitler.",
+                              self.t_hover))
         self.ed_city = duckextra.CityCombo(c.get("prayer_city", "Istanbul"))
-        v.addWidget(self.card("Şehir (Ezan Vakti ve Hava Durumu)", "Listeden seçin ya da yazmaya başlayın", self.ed_city))
-        v.addWidget(self.section("Genel Davranış"))
+        v.addWidget(self.card("Şehir (Ezan Vakti ve Hava Durumu)",
+                              "Listeden seçin ya da yazmaya başlayın", self.ed_city))
+        v.addWidget(self.section("Çentikte görünen sekmeler"))
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(16)
+        grid.setVerticalSpacing(6)
+        self.tab_boxes = {}
+        off = c.get("hidden_tabs", [])
+        for i, (pid, label) in enumerate(duckextra.OPTIONAL):
+            box = QCheckBox(label)
+            box.setChecked(pid not in off)
+            grid.addWidget(box, i // 3, i % 3)
+            self.tab_boxes[pid] = box
+        gridw = QWidget()
+        gridw.setLayout(grid)
+        v.addWidget(gridw)
+        note = QLabel("Müzik ve Görevler her zaman görünür. Bu seçim yalnızca çentiği etkiler.")
+        note.setObjectName("sub")
+        note.setWordWrap(True)
+        v.addWidget(note)
+        v.addStretch()
+        return w
+
+    def page_behavior(self):
+        c = self.dock.cfg
+        w, v = self.page()
+        v.addWidget(self.section("Dock davranışı"))
         self.t_hide = Toggle(c["autohide"], self.P)
         v.addWidget(self.card("Otomatik gizle",
                               "Dock gizlenir, ekran kenarında küçük bir sekme kalır.", self.t_hide))
@@ -5244,6 +5281,38 @@ class SettingsDialog(QDialog):
                               "Yeni sürüm bulununca indirilir, SHA-256 doğrulanır ve sessizce "
                               "kurulur; DuckDock yeniden başlar. Kapalıyken tray menüsünden "
                               "elle kurarsın.", self.t_update_auto))
+        v.addStretch()
+        return w
+
+    def page_reminders(self):
+        c = self.dock.cfg
+        w, v = self.page()
+        v.addWidget(self.section("Hatırlatıcılar"))
+        self.sp_water_goal = QSpinBox()
+        self.sp_water_goal.setRange(1, 16)
+        self.sp_water_goal.setSuffix(" bardak")
+        self.sp_water_goal.setValue(int(c.get("water_goal", 8)))
+        v.addWidget(self.card("Günlük su hedefi",
+                              "Çentikteki Su sekmesindeki bardak hedefi.", self.sp_water_goal))
+        self.sp_remind_water = QSpinBox()
+        self.sp_remind_water.setRange(0, 240)
+        self.sp_remind_water.setSuffix(" dk")
+        self.sp_remind_water.setSpecialValueText("Kapalı")
+        self.sp_remind_water.setValue(int(c.get("remind_water", 60)))
+        v.addWidget(self.card("Su hatırlatma aralığı",
+                              "0 = kapalı. Zamanı gelince ekranın üstünde kısa bir uyarı şeridi çıkar.",
+                              self.sp_remind_water))
+        self.sp_remind_prayer = QSpinBox()
+        self.sp_remind_prayer.setRange(0, 60)
+        self.sp_remind_prayer.setSuffix(" dk")
+        self.sp_remind_prayer.setSpecialValueText("Kapalı")
+        self.sp_remind_prayer.setValue(int(c.get("remind_prayer", 10)))
+        v.addWidget(self.card("Namaz vaktine kadar uyar",
+                              "Vakitten kaç dakika önce uyarılsın; 0 = kapalı.", self.sp_remind_prayer))
+        v.addWidget(self.section("Görünürlük"))
+        self.t_fullscreen = Toggle(c.get("hide_fullscreen", True), self.P)
+        v.addWidget(self.card("Tam ekran uygulamalarda gizlen",
+                              "Oyun ya da video tam ekrandayken çentik ve dock görünmez.", self.t_fullscreen))
         v.addStretch()
         return w
 
@@ -5467,6 +5536,12 @@ class SettingsDialog(QDialog):
         c["notch_dock"] = self.t_ndock.isChecked()
         c["desktop_widget"] = self.t_widget.isChecked()
         c["notch_eyes"] = self.t_eyes.isChecked()
+        c["notch_hover_open"] = self.t_hover.isChecked()
+        c["hidden_tabs"] = [pid for pid, b in self.tab_boxes.items() if not b.isChecked()]
+        c["water_goal"] = self.sp_water_goal.value()
+        c["remind_water"] = self.sp_remind_water.value()
+        c["remind_prayer"] = self.sp_remind_prayer.value()
+        c["hide_fullscreen"] = self.t_fullscreen.isChecked()
         old_city = c.get("prayer_city")
         c["prayer_city"] = self.ed_city.text().strip() or "Istanbul"
         if self.dock.notch is not None:
@@ -5480,6 +5555,8 @@ class SettingsDialog(QDialog):
             else:
                 getattr(self.dock.notch, "widget", None) and self.dock.notch.widget.hide()
         self.dock.apply_settings()
+        if self.dock.notch is not None and hasattr(self.dock.notch, "extras"):
+            self.dock.notch.extras.apply_tabs()
 
 
 # ======================================================================

@@ -1,10 +1,10 @@
-"""Ek özellikler: hatırlatıcılar, canlı çentik (ekolayzır), pano, notlar, ayarlar ve tam ekranda gizlenme."""
+"""Ek özellikler: hatırlatıcılar, canlı çentik (ekolayzır), pano, notlar ve tam ekranda gizlenme."""
 import array, ctypes, math, random, sys, time
 from PySide6.QtCore import Qt, QTimer, QRectF, QDateTime, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QCompleter, QDialog, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QLabel,
-                               QListWidget, QPlainTextEdit, QPushButton, QSpinBox,
-                               QTabWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QComboBox, QCompleter, QDialog, QHBoxLayout, QLabel,
+                               QListWidget, QPlainTextEdit, QPushButton,
+                               QTabWidget, QVBoxLayout)
 
 OPTIONAL = (("sys", "Sistem"), ("water", "Su"), ("prayer", "Namaz"),
             ("weather", "Hava"), ("shelf", "Raf"), ("cal", "Takvim"))
@@ -337,13 +337,13 @@ class Extras:
 
 
 class Panel(QDialog):
-    """Notlar, pano ve ayarlar."""
+    """Notlar ve pano penceresi (Ctrl+Shift+Space). Ayarlar tek yerde: Ayarlar penceresi."""
 
     def __init__(self, x):
         super().__init__(None, Qt.WindowStaysOnTopHint)
         self.x = x
         cfg = x.cfg
-        self.setWindowTitle("DuckDock Paneli")
+        self.setWindowTitle("DuckDock — Notlar ve Pano")
         self.resize(480, 560)
         root = QVBoxLayout(self)
         tabs = QTabWidget()
@@ -358,59 +358,19 @@ class Panel(QDialog):
         clips.itemClicked.connect(lambda it: QApplication.clipboard().setText(x.clips[clips.row(it)]))
         tabs.addTab(clips, "Pano (tıkla, kopyala)")
 
-        page = QWidget()
-        col = QVBoxLayout(page)
-
-        def group(title, layout):
-            box = QGroupBox(title)
-            box.setLayout(layout)
-            col.addWidget(box)
-            return layout
-
-        self.city = CityCombo(cfg.get("prayer_city", "Istanbul"))
-        group("Konum (namaz ve hava)", QFormLayout()).addRow("İl", self.city)
-        form = group("Hatırlatmalar", QFormLayout())
-        self.nums = {}
-        for key, label, default, top, unit in (("water_goal", "Günlük su hedefi", 8, 16, " bardak"),
-                                               ("remind_water", "Su hatırlatma aralığı", 60, 240, " dk"),
-                                               ("remind_prayer", "Vakitten önce uyar", 10, 60, " dk")):
-            box = QSpinBox(minimum=1 if key == "water_goal" else 0, maximum=top, suffix=unit)
-            if key != "water_goal":
-                box.setSpecialValueText("Kapalı")
-            box.setValue(cfg.get(key, default))
-            form.addRow(label, box)
-            self.nums[key] = box
-        grid = group("Görünen sekmeler", QGridLayout())
-        self.tabs_on = {}
-        for i, (pid, label) in enumerate(OPTIONAL):
-            box = QCheckBox(label)
-            box.setChecked(pid not in cfg.get("hidden_tabs", []))
-            grid.addWidget(box, i // 4, i % 4)
-            self.tabs_on[pid] = box
-        self.full = QCheckBox("Tam ekran uygulamalarda gizlen")
-        self.full.setChecked(cfg.get("hide_fullscreen", True))
-        group("Davranış", QVBoxLayout()).addWidget(self.full)
-        col.addStretch()
-        tabs.addTab(page, "Ayarlar")
-
         row = QHBoxLayout()
+        hint = QLabel("Hatırlatıcı, şehir ve sekme ayarları: Ayarlar penceresi")
+        hint.setStyleSheet("color: #94a3b8;")
+        row.addWidget(hint)
         row.addStretch()
         save = QPushButton("Kaydet", autoDefault=False, clicked=self.close)
         row.addWidget(save)
         root.addLayout(row)
 
-    def done(self, r):                       # kapatırken (Esc dahil) kaydet
+    def done(self, r):                       # kapatırken (Esc dahil) notu kaydet
         cfg = self.x.cfg
         cfg["note"] = self.note.toPlainText()
-        cfg["prayer_city"] = self.city.text()
-        for key, box in self.nums.items():
-            cfg[key] = box.value()
-        cfg["hide_fullscreen"] = self.full.isChecked()
-        cfg["hidden_tabs"] = [p for p, b in self.tabs_on.items() if not b.isChecked()]
-        self.x.n.weather, self.x.n.weather_at = None, 0.0
-        self.x.n.weather_key = None
         self.x.app.save_cfg(cfg)
-        self.x.apply_tabs()
         super().done(r)
 
     def closeEvent(self, e):
