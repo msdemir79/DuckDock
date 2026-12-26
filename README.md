@@ -6,10 +6,10 @@
 
 <p align="center">
   <strong>Windows 10/11 için üst çentik + macOS tarzı dock.</strong><br>
-  Sürüm 1.5.1 · PySide6 · Tek geliştirici: <a href="https://github.com/msdemir79">msdemir79</a> · Depo: <a href="https://github.com/msdemir79/DuckDock">msdemir79/DuckDock</a>
+  Sürüm 1.6.0 · PySide6 · Tek geliştirici: <a href="https://github.com/msdemir79">msdemir79</a> · Depo: <a href="https://github.com/msdemir79/DuckDock">msdemir79/DuckDock</a>
 </p>
 
-DuckDock, ekranın üst ortasında duran üst çentiği macOS tarzı bir alt dock ile birleştiren PySide6 tabanlı bir Windows 10/11 uygulamasıdır. Boştayken ekranın üst ortasında yalnızca gözleri, saati ve çalan şarkının notunu gösteren kompakt bir hap olarak durur; üzerine gelince ya da tıklayınca sekmeli panele açılır. Alttaki dock'tan uygulamalarınızı başlatabilir, açık pencereleri görebilir; pencereleri genie animasyonuyla küçültüp geri yükleyebilirsiniz. Canlı hava efektleri, ayrıntılı Sistem ekranı, masaüstü widget'ı, hatırlatıcılar, `Ctrl+Shift+Space` not/pano paneli ve sekiz sayfalık tek ayar merkezi günlük kullanımı tamamlar.
+DuckDock, ekranın üst ortasında duran üst çentiği macOS tarzı bir alt dock ile birleştiren PySide6 tabanlı bir Windows 10/11 uygulamasıdır. Boştayken ekranın üst ortasında yalnızca gözleri, saati ve çalan şarkının notunu gösteren kompakt bir hap olarak durur; üzerine gelince ya da tıklayınca sekmeli panele açılır. Alttaki dock'tan uygulamalarınızı başlatabilir, açık pencereleri görebilir; pencereleri genie animasyonuyla küçültüp geri yükleyebilirsiniz. Ana Sayfa panosu, canlı hava efektleri, ayrıntılı Sistem ekranı, masaüstü widget'ı, hatırlatıcılar, `Ctrl+Shift+Space` not/pano paneli ve sekiz sayfalık tek ayar merkezi günlük kullanımı tamamlar.
 
 Hesap, abonelik ya da bulut senkronizasyonu gerekmez. Ayar, not ve raf bilgileri bilgisayarınızda kalır; yalnızca şarkı sözleri, hava durumu, namaz vakitleri ve güncelleme denetimi için internet kullanılır (bkz. [Gizlilik](#gizlilik)).
 
@@ -35,21 +35,33 @@ Hesap, abonelik ya da bulut senkronizasyonu gerekmez. Ayar, not ve raf bilgileri
 - **Açılan panel:** Hapın üzerine gelmek ya da tıklamak paneli açar. Sabit değilken dışarı tıklamak veya imleci bir süre dışarıda bırakmak çentiği yeniden toplar. **Ayarlar > Çentik > Üzerine gelince aç** kapatılırsa çentik yalnızca tıklayınca açılır.
 - **Sabitleme:** `Ctrl+Alt+N` çentiği sabitler / sabiti kaldırır. Paneldeki sabitleme (raptiye) düğmesi de aynı işi yapar; sistem tepsisi menüsündeki **Notch'u Aç** ise çentiği sabitlenmiş olarak açar.
 - **Gözler:** Boştaki gözler imleci izler ve rastgele aralıklarla göz kırpar. **Ayarlar > Çentik > Notch Gözleri** ile kapatılabilir.
-- **Sekmeler:** Panelin üstünde yedi sekme bulunur; aşağıdaki tabloda özetlenmiştir.
+- **Sekmeler:** Panelin üstünde sekiz sekme bulunur; varsayılan sayfa **Ana Sayfa**'dır. Aşağıdaki tabloda özetlenmiştir.
 
 ### Çentik sekmeleri
 
-Sistem, Su, Namaz, Hava, Raf ve Takvim sekmeleri **Ayarlar > Çentik > Çentikte görünen sekmeler** onay kutularıyla gizlenebilir. Müzik her zaman görünür kalır.
+Sistem, Su, Namaz, Hava, Raf ve Takvim sekmeleri **Ayarlar > Çentik > Çentikte görünen sekmeler** onay kutularıyla gizlenebilir. **Ana Sayfa** ve **Müzik** her zaman görünür kalır.
 
 | Sekme | Ne yapar? |
 | --- | --- |
+| **Ana Sayfa** | Dört modül yan yana: müzik mini kartı, hafta şeridi + sonraki vakit geri sayımı, hava mini kartı ve su halkası. Bloklara tıklamak ilgili sekmeye gider. |
 | **Müzik** | Kapak, başlık/sanatçı, önceki / oynat-duraklat / sonraki düğmeleri, kompakt ses hapı (hoparlör simgesi + kaydırıcı + % değeri), eşzamanlı şarkı sözleri (LRCLIB) ve sessizken kapanan ekolayzır çubukları. |
 | **Sistem** | Dört gösterge halkası (CPU, RAM, Sıcaklık, Fan) ve 2×4 bilgi döşemesi: Disk, Bellek, Çalışma süresi, Süreç, Ağ, Pil, Ses, Çekirdek. Ayrıntılar aşağıda. |
 | **Su** | Günlük bardak sayacı ve hedefi; `+1 bardak` ve `Geri al` düğmeleri. |
-| **Namaz** | Aladhan'dan günün vakitleri ve sonraki vakit için geri sayım. |
-| **Hava** | Open-Meteo'dan anlık durum ve 4 günlük tahmin; ana kartta gökyüzüne göre canlı hava efekti. |
+| **Namaz** | Solda ilerleme halkası, ortada büyük vakit adı ve `HH:MM:SS kaldı` geri sayımı, sağda Konum + şehir, altta 6 vakit çipi. |
+| **Hava** | Solda haftalık aralığa göre sıcaklık halkası ve `şehir · hissedilen X°`; sağda 4 günlük tahmin listesi. Canlı hava efektleri korunuyor. |
 | **Raf** | Dosyaları sürükle-bırak ya da dosya seçiciyle ekleme; satıra tıklayınca açma, `✕` ile raftan kaldırma. |
 | **Takvim** | İki ay yan yana; `‹` / `›` oklarıyla ay geçişi, güne tıklayarak seçim, bugün işareti ve **Bugün** düğmesi. |
+
+#### Ana Sayfa (varsayılan)
+
+Çentik açıldığında ilk görünen sayfa Ana Sayfa'dır. Dört modülü yan yana gösterir:
+
+- **Müzik mini kartı:** Kapak, başlık/sanatçı ve önceki / oynat-duraklat / sonraki düğmeleri. Düğmeler tıklanabilir; kartın geri kalanına tıklamak Müzik sekmesine gider.
+- **Hafta şeridi:** İçinde bulunulan haftanın 7 günü (`Pt`–`Pz`); bugün vurgulanır. Altında **Sonraki vakit** (vakit adı + saati) ve `X sa Y dk kaldı` biçiminde geri sayım yer alır. Şeride tıklamak Takvim sekmesine gider.
+- **Hava mini kartı:** Hava ikonu, sıcaklık, gökyüzü durumu ve şehir. Tıklamak Hava sekmesine gider.
+- **Su halkası:** Yüzde halkası, `n / hedef bardak` bilgisi ve `+1 bardak` düğmesi. Halkanın geri kalanına tıklamak Su sekmesine gider; `+1 bardak` doğrudan su ekler.
+
+Hava veya namaz verisi henüz gelmediyse ilgili blok yükleniyor durumunu gösterir.
 
 #### Müzik, şarkı sözleri ve ekolayzır
 
@@ -81,9 +93,25 @@ Sistem sekmesi iki bölümden oluşur. Disk, bellek, çalışma süresi, süreç
 - Bellek (`GlobalMemoryStatusEx`), disk, çalışma süresi (`GetTickCount64`), süreç sayısı (`EnumProcesses`) ve ağ hızı (`GetIfTable`) ölçümleri `ducksys.py` içindedir; ek paket gerektirmez.
 - Sıcaklık ve fan sensörleri için [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) önerilir; LHM yoksa sıcaklık için ACPI yedeği denenir, veri yoksa ilgili değer `–` kalır.
 
+#### Namaz
+
+Namaz sekmesi Aladhan'dan alınan günlük vakitleri tek bakışta gösterir:
+
+- **Solda ilerleme halkası:** Bir önceki vakit ile sonraki vakit arasındaki ilerlemeyi yay olarak gösterir; halkanın içinde sonraki vaktin adı ve saati yazar.
+- **Ortada:** Büyük punto ile sonraki vakit adı, `HH:MM:SS kaldı` biçiminde canlı geri sayım, ilerleme çubuğu ve önceki → sonraki vakit satırı.
+- **Sağda:** `Konum` başlığı ve ayarlardaki şehir adı.
+- **Altta:** İmsak, Güneş, Öğle, İkindi, Akşam ve Yatsı çipleri; sıradaki vakit vurgulanır.
+
+Vakit yaklaşınca hatırlatma süresi **Ayarlar > Hatırlatıcılar**'dan ayarlanır (varsayılan 10 dakika; `0` kapalı).
+
 #### Hava durumu ve canlı efektler
 
-Hava sekmesindeki ana kart, Open-Meteo'dan gelen gökyüzü durumuna göre canlı bir efekt ve ona uygun bir gradyan kullanır. Efektler `duckweather.py` tarafından çizilir; animasyon yalnızca Hava sekmesi açıkken çalışır.
+Hava sekmesi iki bölümden oluşur:
+
+- **Sıcaklık kartı (sol):** Haftanın en düşük–en yüksek sıcaklık aralığına göre gradyan yay çizen sıcaklık halkası; içinde anlık sıcaklık ve gökyüzü durumu, altında `şehir · hissedilen X°` yazar. Hissedilen sıcaklık Open-Meteo'dan `apparent_temperature` alanıyla gelir.
+- **4 günlük tahmin listesi (sağ):** Her satırda gün etiketi (`Bugün`, `Yarın`, `Pzt`…), hava ikonu, en düşük sıcaklık, aralık barı ve en yüksek sıcaklık bulunur. Aralık barı, günün sıcaklık aralığını haftanın min–maks değerlerine göre konumlandırır ve yeşilden turuncuya gradyan kullanır.
+
+Sıcaklık kartının zemini gökyüzü durumuna göre değişen bir gradyan ve canlı hava efekti kullanır. Efektler `duckweather.py` tarafından çizilir; animasyon yalnızca Hava sekmesi açıkken çalışır.
 
 | Gökyüzü | Efekt |
 | --- | --- |
@@ -95,12 +123,11 @@ Hava sekmesindeki ana kart, Open-Meteo'dan gelen gökyüzü durumuna göre canl�
 | **Bulutlu** | Kayan bulutlar |
 | **Açık** | Güneş parıltısı |
 
-Kartın gradyanı da duruma göre değişir (ör. Açık'ta parlak mavi, Fırtına'da koyu lacivert). Ana kartın yanındaki 4 günlük tahmin döşemeleri statik hava simgelerini korur.
+Kartın gradyanı da duruma göre değişir (ör. Açık'ta parlak mavi, Fırtına'da koyu lacivert). Sağdaki 4 günlük liste statik hava simgeleri kullanır.
 
-#### Su, namaz, raf ve takvim
+#### Su, raf ve takvim
 
 - **Su:** Günlük bardak sayacı gece yarısı sıfırlanır; hedef **Ayarlar > Hatırlatıcılar**'dan 1–16 bardak arasında ayarlanır (varsayılan 8).
-- **Namaz:** Vakitler Aladhan'dan alınır; sonraki vakit için geri sayım gösterilir. Vakit yaklaşınca hatırlatma süresi **Ayarlar > Hatırlatıcılar**'dan ayarlanır.
 - **Raf:** Dosyaları çentik panelinin üzerine sürükleyip bırakabilir ya da `+ Rafa dosya ekle` ile seçebilirsiniz. Satıra tıklamak dosyayı açar; `✕` yalnızca raf listesinden kaldırır, özgün dosyayı silmez. Raf dosyaların kopyasını tutmaz, yollarını saklar. Raf en fazla 5 dosya gösterir; daha fazlası için listeden dosya silmeniz gerekir.
 - **Takvim:** Bu ay ve gelecek ay yan yana gösterilir. Üstteki `‹` / `›` okları iki aylık görünümü birer ay ileri/geri kaydırır. Bir güne tıklamak onu seçer; seçili gün mavi dolgulu daireyle gösterilir, bugün ise (seçili değilse) halkayla işaretlenir. Alt satırda `Seçili: 27 Aralık 2026, Pazar` biçiminde seçili tarih yazar; **Bugün** düğmesi görünümü ve seçimi bugüne döndürür.
 
@@ -177,7 +204,7 @@ Tüm uygulama ayarları tek yerde toplandı: **Ayarlar** penceresi. Pencereye si
 | --- | --- |
 | **Öğeler** | Dock'ta görünecek öğeler: uygulama, klasör ve hazır kabuk öğeleri ekleme; sıralama ve kaldırma. |
 | **Görünüm** | Tema (otomatik / açık / koyu / özel renk), dock görünümü, ikon boyutu, büyütme oranı, saydamlık, köşe yuvarlaklığı ve ad etiketleri. |
-| **Çentik** | Çentik Modu, Alt Dock, Masaüstü Widget'ı, Notch Gözleri, Üzerine gelince aç, şehir ve Çentikte görünen sekmeler (Sistem, Su, Namaz, Hava, Raf, Takvim). |
+| **Çentik** | Çentik Modu, Alt Dock, Masaüstü Widget'ı, Notch Gözleri, Üzerine gelince aç, şehir ve Çentikte görünen sekmeler (Sistem, Su, Namaz, Hava, Raf, Takvim; Ana Sayfa ve Müzik her zaman görünür). |
 | **Dock** | Otomatik gizle, ekranda yer ayır, hızlı işlemler, çalışan pencereler, ayarlar (çark) düğmesi, Windows ile başlat, güncelleme denetimi ve otomatik güncelleme. |
 | **Hatırlatıcılar** | Günlük su hedefi (1–16 bardak), su hatırlatma aralığı (`0` = kapalı), namaz vaktine kadar uyarı (`0` = kapalı) ve tam ekran uygulamalarda gizlenme. |
 | **Bilgi ve Medya** | Dock bilgi şeridinin görünürlüğü (medya, ses, pil, saat, CPU, RAM, sıcaklık, fan) ve sensör sunucusu adresi. |
@@ -290,7 +317,7 @@ build.bat
 | `Ctrl+Shift+Space` paneli açmıyor | Başka bir araç veya klavye düzeni bu kombinasyonu yakalıyor olabilir; çakışan aracı kapatın. Ayarlar'a sistem tepsisinden, notlar ve panoya ise yalnızca komut panelinden ulaşılır. |
 | Müzik bilgisi gelmiyor | `winrt-*` paketlerinin kurulu olduğundan emin olun (`pip install -r requirements.txt`). Çalan uygulamanın Windows medya denetimlerini desteklemesi gerekir. |
 | Ekolayzır hareket etmiyor | `PyAudioWPatch` kurulu değilse genel ses seviyesine göre çalışır: `pip install PyAudioWPatch`. Geçerli bir hoparlör çıkışı yoksa çubuklar sessiz kalır. |
-| Hava kartındaki efektler görünmüyor | Efekt yalnızca Hava sekmesi açıkken ve hava verisi geldikten sonra çalışır. Open-Meteo erişimi için internet bağlantısını ve **Ayarlar > Çentik**'teki şehri kontrol edin. |
+| Hava sekmesindeki efektler görünmüyor | Efekt yalnızca Hava sekmesi açıkken ve hava verisi geldikten sonra sol sıcaklık kartında çalışır. Open-Meteo erişimi için internet bağlantısını ve **Ayarlar > Çentik**'teki şehri kontrol edin. |
 | Sistem sekmesinde bazı değerler `–` görünüyor | Ağ hızı ilk ölçümden sonra dolar. Sıcaklık ve fan için aşağıdaki LibreHardwareMonitor adımını izleyin; diğer bilgiler yerel Windows API'lerinden gelir. |
 | Sıcaklık ve fan görünmüyor | LibreHardwareMonitor'u yönetici olarak çalıştırıp **Options > Remote Web Server**'ı açın ve adresi **Ayarlar > Bilgi ve Medya > Sensör sunucusu adresi** alanına yazın (varsayılan `http://localhost:8085/data.json`). Fan hızı yalnızca buradan gelir; LHM yoksa sıcaklık için ACPI yedeği denenir, veri yoksa alanlar gizli kalır. |
 | Hava veya namaz vakitleri gelmiyor | İnternet erişimini ve **Ayarlar > Çentik**'teki şehri kontrol edin. Namaz vakitleri günlük olarak önbelleğe alınır; hava verisi yaklaşık 30 dakikada bir yenilenir. |
@@ -336,7 +363,7 @@ DuckDock tek geliştirici tarafından sürdürülüyor; hata bildirimleri, öner
 | **Faz 0 — Toparlanma** | Tamamlandı (1.4.0) | Kaldırılan özelliklerin temizliği, atomik ayar kaydı ve yedekleme, dönen günlük ve global hata yakalayıcı, Ayarlar > Tanılama, README ve CHANGELOG. |
 | **Faz 1 — Modülerleştirme ve testler** | Devam ediyor | 1.5.0'da hava (`duckweather.py`), sistem (`ducksys.py`) ve genie (`duckfx.py`) ayrı modüllere çıkarıldı; `duckdock.py`'nin kalanının bölünmesi, otomatik testler ve duman testleri planlanıyor. |
 | **Faz 2 — Ayar merkezi ve bildirimler** | Kısmen tamamlandı (1.5.0) | Tek ayar merkezi sekiz sayfayla tamamlandı; bildirimlerin iyileştirilmesi planlanıyor. |
-| **Faz 3 — Yeni özellikler** | Devam ediyor | 1.5.0'da hava efektleri, zengin sistem ekranı ve genie animasyonu eklendi; yeni sekmeler ve entegrasyonlar planlanıyor. |
+| **Faz 3 — Yeni özellikler** | Devam ediyor | 1.5.0'da hava efektleri, zengin sistem ekranı ve genie animasyonu; 1.6.0'da Ana Sayfa ile yenilenen Namaz ve Hava sayfaları eklendi; yeni sekmeler ve entegrasyonlar planlanıyor. |
 
 ---
 

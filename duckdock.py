@@ -14,7 +14,7 @@ from PySide6.QtCore import (Qt, QTimer, QRectF, QPointF, QPropertyAnimation, QEa
                             QAbstractNativeEventFilter)
 from PySide6.QtGui import (QPainter, QColor, QPixmap, QIcon, QPen, QFont, QFontMetrics,
                            QPolygonF, QPainterPath, QFontDatabase, QImage, qGray,
-                           QLinearGradient, QDesktopServices, QCursor)
+                           QLinearGradient, QConicalGradient, QBrush, QDesktopServices, QCursor)
 from PySide6.QtWidgets import (QApplication, QWidget, QMenu, QFileDialog, QDialog,
                                QVBoxLayout, QHBoxLayout, QGridLayout, QListWidget, QPushButton,
                                QSlider, QLabel, QColorDialog, QComboBox, QAbstractButton,
@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (QApplication, QWidget, QMenu, QFileDialog, QDialo
                                QGraphicsDropShadowEffect, QCheckBox, QSpinBox)
 
 APP = "DuckDock"
-APP_VERSION = "1.5.1"
+APP_VERSION = "1.6.0"
 LEGACY_APP = "TopDock"
 CFG_DIR = Path(os.environ.get("APPDATA", str(Path.home()))) / APP
 CFG_FILE = CFG_DIR / "settings.json"
@@ -3490,7 +3490,7 @@ class Notch(QWidget):
     İmleç çekilince ya da dışarı tıklanınca kendini toplar; Ctrl+Alt+N sabitler."""
     PILL_W, PILL_H = 176, 34
     PANEL_W, PANEL_H = 740, 248
-    TABS = (("Müzik", "music"), ("Sistem", "sys"),
+    TABS = (("Ana Sayfa", "home"), ("Müzik", "music"), ("Sistem", "sys"),
             ("Su", "water"), ("Namaz", "prayer"), ("Hava", "weather"), ("Raf", "shelf"),
             ("Takvim", "cal"))
 
@@ -3508,7 +3508,7 @@ class Notch(QWidget):
         self.k = 0.0                 # 0 = hap, 1 = panel
         self.k_to = 0.0
         self.pinned = False
-        self.page = "music"
+        self.page = "home"
         self.hover = None
         self.press = None
         self.drag_vol = False
@@ -3660,7 +3660,7 @@ class Notch(QWidget):
     def _watch(self):
         self._slow += 1
         now = time.monotonic()
-        if self.page == "prayer" and self.k > 0.1 and self._slow % 10 == 0:
+        if self.page in ("prayer", "home") and self.k > 0.1 and self._slow % 10 == 0:
             self._load_prayers()
             self.update()
         wx_on = self.page == "weather" and self.k > 0.1 and self.isVisible()
@@ -3783,23 +3783,78 @@ class Notch(QWidget):
             if not w:
                 self._text(p, area, "Hava durumu bekleniyor…", color=soft)
                 return
-            hero = QRectF(area.x(), area.y(), 230, 186)
+            hero = QRectF(area.x(), area.y(), 200, 190)
             wc1, wc2 = duckweather.weather_style(w["sky"])
-            self._card(p, hero, wc1, wc2)
+            self._card(p, hero, wc1, wc2, 16)
             duckweather.paint_weather_effect(p, hero, w["sky"], time.monotonic())
-            self._icon(p, w["sky"], hero.right() - 52, hero.y() + 52, 64)
-            self._text(p, hero.adjusted(16, 18, 0, -90), f"{w['temp']}°", 36, align=Qt.AlignLeft, bold=True)
-            self._text(p, hero.adjusted(18, 112, 0, 0), w["sky"], 13, align=Qt.AlignLeft | Qt.AlignTop, bold=True)
-            self._text(p, hero.adjusted(18, 146, 0, 0), w["city"], 10, align=Qt.AlignLeft | Qt.AlignTop)
-            cw = (area.width() - 238) / max(1, len(w["days"]))
-            for i, (day, sky, hi, lo) in enumerate(w["days"]):
-                r = QRectF(hero.right() + 8 + i * cw, area.y(), cw - 6, 186)
-                self._card(p, r, "#1e3a5f", "#1e293b")
-                label = "Bugün" if i == 0 else f"{str(day)[-2:]}.{str(day)[-5:-3]}"
-                self._text(p, QRectF(r.x(), r.y() + 10, r.width(), 20), label, color="#cbd5e1")
-                self._icon(p, sky, r.center().x(), r.y() + 68, 44)
-                self._text(p, QRectF(r.x(), r.y() + 108, r.width(), 28), f"{hi}°", 16, bold=True)
-                self._text(p, QRectF(r.x(), r.y() + 140, r.width(), 20), f"{lo}°", 10, "#94a3b8")
+            cx, cy = hero.center().x(), hero.y() + 86
+            days = w.get("days") or []
+            his = [d[2] for d in days] or [w["temp"]]
+            los = [d[3] for d in days] or [w["temp"]]
+            lo_all, hi_all = min(los), max(his)
+            if hi_all <= lo_all:
+                hi_all = lo_all + 1
+            fr = (w["temp"] - lo_all) / float(hi_all - lo_all)
+            fr = max(0.0, min(1.0, fr))
+            p.setBrush(Qt.NoBrush)
+            pen0 = QPen(QColor(255, 255, 255, 46), 8)
+            pen0.setCapStyle(Qt.RoundCap)
+            p.setPen(pen0)
+            p.drawEllipse(QPointF(cx, cy), 46, 46)
+            grad = QConicalGradient(cx, cy, 90)
+            grad.setColorAt(0.0, QColor("#22c55e"))
+            grad.setColorAt(0.55, QColor("#84cc16"))
+            grad.setColorAt(1.0, QColor("#facc15"))
+            pen1 = QPen(QBrush(grad), 8)
+            pen1.setCapStyle(Qt.RoundCap)
+            p.setPen(pen1)
+            p.drawArc(QRectF(cx - 46, cy - 46, 92, 92), 90 * 16, int(-360 * 16 * fr))
+            self._text(p, QRectF(cx - 42, cy - 28, 84, 30), f"{w['temp']}°", 22, "#ffffff", bold=True)
+            self._text(p, QRectF(cx - 42, cy + 2, 84, 16), w["sky"], 9, "#e2e8f0")
+            sub = w.get("city", "")
+            if w.get("feels") is not None:
+                sub += f" · hissedilen {w['feels']}°"
+            self._text(p, QRectF(hero.x(), hero.bottom() - 20, hero.width(), 16),
+                       sub, 8.5, "#cbd5e1")
+            dx0 = hero.right() + 16
+            row_h = 44
+            y0 = area.y() + 4
+            bx0 = dx0 + 124
+            bx1 = W - 18 - 48
+            bw = max(60.0, bx1 - bx0)
+            for i, (day, sky, hi_, lo_) in enumerate(days[:4]):
+                ry = y0 + i * row_h
+                ym = ry + row_h / 2
+                if i == 0:
+                    label = "Bugün"
+                elif i == 1:
+                    label = "Yarın"
+                else:
+                    label = self._day_short(day)
+                p.setFont(self.mfont if i == 0 else self.sfont)
+                p.setPen(QColor("#ffffff") if i == 0 else QColor("#cbd5e1"))
+                p.drawText(QRectF(dx0, ry, 56, row_h), Qt.AlignLeft | Qt.AlignVCenter, label)
+                self._icon(p, sky, dx0 + 76, ym, 28)
+                self._text(p, QRectF(dx0 + 96, ry, 26, row_h), f"{lo_}°", 9, "#94a3b8",
+                           Qt.AlignRight | Qt.AlignVCenter)
+                bar = QRectF(bx0, ym - 3, bw, 6)
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(255, 255, 255, 40))
+                p.drawRoundedRect(bar, 3, 3)
+                xa = bx0 + bw * max(0.0, (lo_ - lo_all) / float(hi_all - lo_all))
+                xb = bx0 + bw * max(0.0, min(1.0, (hi_ - lo_all) / float(hi_all - lo_all)))
+                if xb - xa < 10:
+                    xb = xa + 10
+                g2 = QLinearGradient(xa, 0, xb, 0)
+                g2.setColorAt(0.0, QColor("#22c55e"))
+                g2.setColorAt(0.6, QColor("#eab308"))
+                g2.setColorAt(1.0, QColor("#f97316"))
+                p.setBrush(QBrush(g2))
+                p.drawRoundedRect(QRectF(xa, ym - 3, xb - xa, 6), 3, 3)
+                p.setBrush(QColor("#ffffff"))
+                p.drawEllipse(QPointF(xb - 3.5, ym), 3.5, 3.5)
+                self._text(p, QRectF(bx1 + 4, ry, 42, row_h), f"{hi_}°", 9.5, "#ffffff",
+                           Qt.AlignRight | Qt.AlignVCenter)
             return
         if self.page == "prayer":
             if not self.prayers:
@@ -3808,27 +3863,70 @@ class Notch(QWidget):
                            else "Vakitler yükleniyor…", color=soft)
                 return
             now = QDateTime.currentDateTime().time()
-            mins = now.hour() * 60 + now.minute()
-            todo = [(n, int(t[:2]) * 60 + int(t[3:5])) for n, t in self.prayers.items()]
-            nxt, at = next(((n, m) for n, m in todo if m > mins), (todo[0][0], todo[0][1] + 1440))
-            h, m = divmod(at - mins, 60)
-            self._text(p, QRectF(18, 46, W - 36, 26),
-                       f"{nxt} vaktine {h} sa {m} dk  ·  {self.dock.cfg.get('prayer_city', 'Istanbul')}",
-                       12, ink, bold=True)
-            colors = ("#4338ca", "#ea580c", "#0284c7", "#d97706", "#be185d", "#312e81")
-            icons = ("moon", "Açık", "Açık", "Açık", "Bulutlu", "moon")
-            cw = (W - 36) / 6
+            now_s = now.hour() * 3600 + now.minute() * 60 + now.second()
+            items = sorted(((n, t, int(t[:2]) * 3600 + int(t[3:5]) * 60)
+                            for n, t in self.prayers.items()), key=lambda x: x[2])
+            nxt = next(((n, t, s_) for n, t, s_ in items if s_ > now_s), None)
+            if nxt is None:
+                n0, t0, s0 = items[0]
+                nxt = (n0, t0, s0 + 86400)
+            nn, nt, ns = nxt
+            prev = [it for it in items if it[2] <= now_s and it[2] < ns]
+            if prev:
+                pn, pt, ps = prev[-1]
+            else:
+                pn, pt, ps = items[-1][0], items[-1][1], items[-1][2] - 86400
+            left = ns - now_s
+            span = ns - ps
+            frac = 0.0 if span <= 0 else max(0.0, min(1.0, (now_s - ps) / float(span)))
+            cx, cy = 76, 44 + 62
+            rr = QRectF(cx - 42, cy - 42, 84, 84)
+            pen0 = QPen(QColor(255, 255, 255, 40), 7)
+            pen0.setCapStyle(Qt.RoundCap)
+            p.setBrush(Qt.NoBrush)
+            p.setPen(pen0)
+            p.drawEllipse(QPointF(cx, cy), 42, 42)
+            pen1 = QPen(QColor("#38bdf8"), 7)
+            pen1.setCapStyle(Qt.RoundCap)
+            p.setPen(pen1)
+            p.drawArc(rr, 90 * 16, int(-360 * 16 * frac))
+            self._text(p, QRectF(cx - 38, cy - 22, 76, 18), nn, 9.5, "#cbd5e1")
+            self._text(p, QRectF(cx - 38, cy - 2, 76, 24), nt, 15, "#ffffff", bold=True)
+            self._text(p, QRectF(140, 48, 260, 44), nn, 26, "#ffffff",
+                       Qt.AlignLeft | Qt.AlignVCenter, bold=True)
+            hh, rem = divmod(left, 3600)
+            mm, ss = divmod(rem, 60)
+            self._text(p, QRectF(140, 92, 280, 26), f"{hh:02d}:{mm:02d}:{ss:02d} kaldı",
+                       15, "#e2e8f0", Qt.AlignLeft | Qt.AlignVCenter, bold=True)
+            bar = QRectF(140, 128, 250, 6)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(255, 255, 255, 40))
+            p.drawRoundedRect(bar, 3, 3)
+            p.setBrush(QColor("#38bdf8"))
+            p.drawRoundedRect(QRectF(bar.x(), bar.y(), max(6.0, bar.width() * frac), bar.height()), 3, 3)
+            p.setBrush(QColor("#ffffff"))
+            p.drawEllipse(QPointF(bar.x() + bar.width() * frac, bar.center().y()), 5, 5)
+            self._text(p, QRectF(140, 138, 300, 16), f"{pn} {pt} → {nn} {nt}",
+                       8.5, "#94a3b8", Qt.AlignLeft | Qt.AlignVCenter)
+            self._text(p, QRectF(W - 178, 56, 160, 14), "Konum", 8, "#94a3b8",
+                       Qt.AlignRight | Qt.AlignVCenter)
+            self._text(p, QRectF(W - 178, 72, 160, 22),
+                       self.dock.cfg.get("prayer_city", "Istanbul"), 13, "#ffffff",
+                       Qt.AlignRight | Qt.AlignVCenter, bold=True)
             for i, (name, t) in enumerate(self.prayers.items()):
-                on = name == nxt
-                r = QRectF(18 + i * cw + 3, 78 if on else 86, cw - 6, 154 if on else 140)
-                self._card(p, r, colors[i], "#0f172a")
+                r = L[f"pr_{i}"]
+                on = name == nn
                 if on:
+                    self._card(p, r, "#0e7490", "#0b2b40", 11)
+                    p.setPen(QPen(QColor("#38bdf8"), 1.5))
                     p.setBrush(Qt.NoBrush)
-                    p.setPen(QPen(QColor("#fde68a"), 2))
-                    p.drawRoundedRect(r, 14, 14)
-                self._icon(p, icons[i], r.center().x(), r.y() + 38, 38)
-                self._text(p, QRectF(r.x(), r.y() + 70, r.width(), 20), name, 10, "#e2e8f0")
-                self._text(p, QRectF(r.x(), r.y() + 96, r.width(), 30), t, 16, bold=True)
+                    p.drawRoundedRect(r, 11, 11)
+                else:
+                    self._card(p, r, "#1e293b", "#0f172a", 11)
+                self._text(p, QRectF(r.x(), r.y() + 5, r.width(), 16), name, 8.5,
+                           "#ffffff" if on else "#94a3b8")
+                self._text(p, QRectF(r.x(), r.y() + 21, r.width(), 22), t, 11.5,
+                           "#ffffff", bold=True)
             return
         if self.page == "cal":
             today = QDate.currentDate()
@@ -3926,7 +4024,20 @@ class Notch(QWidget):
         L["gear"] = QRectF(x1 - 60, 6, 26, 26)
         L["sep"] = 38.0
         py = 46.0
-        if self.page == "music":
+        if self.page == "home":
+            hy = py
+            L["hm_block"] = QRectF(x0, hy, 190, 190)
+            L["hm_art"] = QRectF(x0 + 8, hy + 8, 76, 76)
+            L["hm_title"] = QRectF(x0 + 8, hy + 94, 174, 20)
+            L["hm_artist"] = QRectF(x0 + 8, hy + 113, 174, 16)
+            L["hm_prev"] = QRectF(x0 + 12, hy + 146, 30, 30)
+            L["hm_play"] = QRectF(x0 + 50, hy + 142, 36, 36)
+            L["hm_next"] = QRectF(x0 + 94, hy + 146, 30, 30)
+            L["hm_cal"] = QRectF(x0 + 198, hy, 150, 190)
+            L["hm_weather"] = QRectF(x0 + 356, hy, 110, 190)
+            L["hm_water"] = QRectF(x0 + 474, hy, x1 - (x0 + 474), 190)
+            L["hw_add"] = QRectF(x0 + 478, hy + 152, 106, 28)
+        elif self.page == "music":
             L["art"] = QRectF(x0, py, 96, 96)
             tw = x1 - 24 - (x0 + 112)
             L["title"] = QRectF(x0 + 112, py + 6, tw, 22)
@@ -3949,7 +4060,13 @@ class Notch(QWidget):
                     L[f"tile_{row}_{i}"] = QRectF(x0 + i * (tw + 8), ty, tw, 38)
             L["bat_tile"] = L["tile_1_1"]
             L["vol_tile"] = L["tile_1_2"]
-        elif self.page in ("water", "prayer", "weather"):
+        elif self.page == "prayer":
+            ng = 6
+            gap = 6
+            cw = (x1 - x0 - gap * (ng - 1)) / ng
+            for i in range(ng):
+                L[f"pr_{i}"] = QRectF(x0 + i * (cw + gap), 172, cw, 48)
+        elif self.page in ("water", "weather"):
             L["big"] = QRectF(x0, py + 8, x1 - x0, 76)
             n = len(self._buttons())
             for i in range(n):
@@ -4083,7 +4200,9 @@ class Notch(QWidget):
         p.drawPixmap(L["gear"].adjusted(3, 3, -3, -3), gpix, QRectF(gpix.rect()))
         p.setPen(QColor(fg.red(), fg.green(), fg.blue(), 40))
         p.drawLine(QPointF(x0, L["sep"]), QPointF(x1, L["sep"]))
-        if self.page == "music":
+        if self.page == "home":
+            self._paint_home(p, L, fg, dim)
+        elif self.page == "music":
             self._paint_music(p, L, fg, dim, dark)
         elif self.page == "sys":
             self._paint_sys(p, L, fg, dim)
@@ -4091,6 +4210,142 @@ class Notch(QWidget):
             self._paint_shelf(p, L, fg, dim)
         elif self.page in ("water", "prayer", "weather", "cal"):
             self._paint_extra(p, L, fg, dim)
+
+    def _next_prayer(self):
+        """Sonraki vakit: (ad, saat, kalan saniye) ya da None."""
+        try:
+            if not self.prayers:
+                return None
+            now = QDateTime.currentDateTime().time()
+            now_s = now.hour() * 3600 + now.minute() * 60 + now.second()
+            items = sorted(((n, t, int(t[:2]) * 3600 + int(t[3:5]) * 60)
+                            for n, t in self.prayers.items()), key=lambda x: x[2])
+            for n, t, sec in items:
+                if sec > now_s:
+                    return n, t, sec - now_s
+            n, t, sec = items[0]
+            return n, t, sec + 86400 - now_s
+        except Exception:
+            return None
+
+    def _day_short(self, day):
+        """'MM-DD' → 'Pzt' gibi kısa gün adı; anlaşılmazsa olduğu gibi."""
+        try:
+            m_ = int(str(day)[-5:-3])
+            dd = int(str(day)[-2:])
+            today = QDate.currentDate()
+            yr = today.year() + (1 if m_ < today.month() - 6 else 0)
+            qd = QDate(yr, m_, dd)
+            if not qd.isValid():
+                return str(day)
+            return ("Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz")[qd.dayOfWeek() - 1]
+        except Exception:
+            return str(day)
+
+    def _paint_home(self, p, L, fg, dim):
+        """Ana Sayfa: müzik · hafta şeridi + sonraki vakit · hava · su halkası."""
+        info = self.dock.media_info
+        self._card(p, L["hm_block"], "#1e293b", "#0f172a", 14)
+        art = L["hm_art"]
+        pix = self.dock.media_pix
+        if info.get("has") and pix is not None:
+            path = QPainterPath()
+            path.addRoundedRect(art, 10, 10)
+            p.save()
+            p.setClipPath(path)
+            p.drawPixmap(art, pix, QRectF(pix.rect()))
+            p.restore()
+        else:
+            self._card(p, art, "#334155", "#1e293b", 10)
+            p.setFont(self.tfont)
+            p.setPen(QColor(255, 255, 255, 170))
+            p.drawText(art, Qt.AlignCenter, "♪")
+        p.setFont(self.mfont)
+        p.setPen(QColor("#ffffff"))
+        t = QFontMetrics(self.mfont).elidedText(info.get("title") or "Çalan yok",
+                                                Qt.ElideRight, int(L["hm_title"].width()))
+        p.drawText(L["hm_title"], Qt.AlignLeft | Qt.AlignVCenter, t)
+        p.setFont(self.sfont)
+        p.setPen(QColor("#94a3b8"))
+        a = QFontMetrics(self.sfont).elidedText(info.get("artist") or "", Qt.ElideRight,
+                                                int(L["hm_artist"].width()))
+        p.drawText(L["hm_artist"], Qt.AlignLeft | Qt.AlignVCenter, a)
+        for nm in ("prev", "play", "next"):
+            r = L["hm_" + nm]
+            if self.hover == ("mbtn", nm):
+                p.setPen(Qt.NoPen)
+                hc = QColor(255, 255, 255, 28)
+                p.setBrush(hc)
+                p.drawEllipse(r.center(), 16, 16)
+            kind = ("pause" if info.get("playing") else "play") if nm == "play" else nm
+            draw_media_btn(p, kind, r, QColor("#ffffff"))
+        cb = L["hm_cal"]
+        self._card(p, cb, "#1e293b", "#0f172a", 14)
+        today = QDate.currentDate()
+        self._text(p, QRectF(cb.x(), cb.y() + 6, cb.width(), 16),
+                   QLocale.system().toString(today, "MMMM yyyy"), 8.5, "#cbd5e1")
+        start = today.addDays(1 - today.dayOfWeek())
+        cw = cb.width() / 7.0
+        for i in range(7):
+            d = start.addDays(i)
+            cell = QRectF(cb.x() + i * cw, cb.y() + 24, cw, 42)
+            self._text(p, QRectF(cell.x(), cell.y(), cw, 14),
+                       ("Pt", "Sa", "Ça", "Pe", "Cu", "Ct", "Pz")[i], 6.5, "#94a3b8")
+            if d == today:
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor("#0ea5e9"))
+                p.drawEllipse(QPointF(cell.center().x(), cell.y() + 27), 10, 10)
+                col = "#ffffff"
+            else:
+                col = "#e2e8f0" if d.month() == today.month() else "#64748b"
+            self._text(p, QRectF(cell.x(), cell.y() + 17, cw, 20), str(d.day()), 9.5,
+                       col, bold=(d == today))
+        p.setPen(QPen(QColor(255, 255, 255, 30), 1))
+        p.drawLine(QPointF(cb.x() + 10, cb.y() + 74), QPointF(cb.right() - 10, cb.y() + 74))
+        np = self._next_prayer()
+        if np:
+            nn, nt, left = np
+            hh, mm = divmod(left // 60, 60)
+            self._text(p, QRectF(cb.x() + 10, cb.y() + 84, cb.width() - 20, 14),
+                       "Sonraki vakit", 8, "#94a3b8", Qt.AlignLeft | Qt.AlignVCenter)
+            self._text(p, QRectF(cb.x() + 10, cb.y() + 100, cb.width() - 20, 20),
+                       f"{nn}  {nt}", 10.5, "#ffffff", Qt.AlignLeft | Qt.AlignVCenter, True)
+            self._text(p, QRectF(cb.x() + 10, cb.y() + 122, cb.width() - 20, 16),
+                       f"{hh} sa {mm} dk kaldı", 8.5, "#7dd3fc",
+                       Qt.AlignLeft | Qt.AlignVCenter)
+        else:
+            self._text(p, QRectF(cb.x() + 10, cb.y() + 84, cb.width() - 20, 40),
+                       "Vakitler yükleniyor…", 8.5, "#94a3b8",
+                       Qt.AlignLeft | Qt.AlignVCenter)
+        wb = L["hm_weather"]
+        self._card(p, wb, "#1e293b", "#0f172a", 14)
+        w = self.weather
+        if w:
+            self._icon(p, w["sky"], wb.center().x(), wb.y() + 36, 44)
+            self._text(p, QRectF(wb.x(), wb.y() + 60, wb.width(), 36), f"{w['temp']}°", 22, "#ffffff", bold=True)
+            self._text(p, QRectF(wb.x(), wb.y() + 98, wb.width(), 16), w["sky"], 9, "#e2e8f0")
+            self._text(p, QRectF(wb.x(), wb.y() + 116, wb.width(), 14), w.get("city", ""), 7.5, "#94a3b8")
+        else:
+            self._text(p, wb, "Hava\nyükleniyor…", 8.5, "#94a3b8")
+        wa = L["hm_water"]
+        self._card(p, wa, "#1e293b", "#0f172a", 14)
+        n, goal = self._water(), max(1, self.dock.cfg.get("water_goal", 8))
+        pct = max(0.0, min(1.0, n / float(goal)))
+        cx, cy = wa.center().x(), wa.y() + 58
+        p.setBrush(Qt.NoBrush)
+        pen0 = QPen(QColor(255, 255, 255, 40), 6)
+        p.setPen(pen0)
+        p.drawEllipse(QPointF(cx, cy), 31, 31)
+        pen1 = QPen(QColor("#38bdf8"), 6)
+        pen1.setCapStyle(Qt.RoundCap)
+        p.setPen(pen1)
+        p.drawArc(QRectF(cx - 31, cy - 31, 62, 62), 90 * 16, int(-360 * 16 * pct))
+        self._text(p, QRectF(cx - 28, cy - 12, 56, 24), f"%{int(pct * 100)}", 13, "#ffffff", bold=True)
+        self._text(p, QRectF(wa.x(), cy + 36, wa.width(), 14), f"{n} / {goal} bardak", 8.5, "#cbd5e1")
+        btn = L["hw_add"]
+        hot = self.hover == ("hwadd", None)
+        self._card(p, btn, "#0ea5e9" if hot else "#0284c7", "#0369a1" if hot else "#075985", 10)
+        self._text(p, btn, "+1 bardak", 9, "#ffffff", bold=True)
 
     def _draw_pin(self, p, r, fg, active, hov):
         if hov or active:
@@ -4355,6 +4610,20 @@ class Notch(QWidget):
                 return ("mute", None)
             if L["vol_track"].adjusted(-4, -10, 4, 10).contains(pos):
                 return ("vol", None)
+        elif self.page == "home":
+            for nm in ("prev", "play", "next"):
+                if L["hm_" + nm].adjusted(-3, -3, 3, 3).contains(pos):
+                    return ("mbtn", nm)
+            if L["hw_add"].contains(pos):
+                return ("hwadd", None)
+            if L["hm_weather"].contains(pos):
+                return ("tab", "weather")
+            if L["hm_cal"].contains(pos):
+                return ("tab", "cal")
+            if L["hm_water"].contains(pos):
+                return ("tab", "water")
+            if L["hm_block"].contains(pos):
+                return ("tab", "music")
         elif self.page == "sys":
             if L["vol_tile"].contains(pos):
                 return ("mute", None)
@@ -4418,9 +4687,9 @@ class Notch(QWidget):
         elif kind == "tab":
             self.page = arg
             self.hover = None
-            if arg == "prayer":
+            if arg in ("prayer", "home"):
                 self._load_prayers()
-            elif arg == "weather":
+            if arg in ("weather", "home"):
                 self._load_weather()
             self.update()
         elif kind == "pin":
@@ -4429,6 +4698,9 @@ class Notch(QWidget):
             QTimer.singleShot(0, self.dock.open_settings)
         elif kind == "act":
             self._buttons()[arg][1]()
+            self.update()
+        elif kind == "hwadd":
+            self._water_add(1)
             self.update()
         elif kind == "mbtn":
             self._media_cmd(arg)
@@ -4596,13 +4868,14 @@ class Notch(QWidget):
                 g = get("https://geocoding-api.open-meteo.com/v1/search", name=city, count=1, countryCode="TR")["results"][0]
                 d = get("https://api.open-meteo.com/v1/forecast",
                         latitude=g["latitude"], longitude=g["longitude"], timezone="auto",
-                        current="temperature_2m,weather_code", forecast_days=4,
+                        current="temperature_2m,weather_code,apparent_temperature", forecast_days=4,
                         daily="weather_code,temperature_2m_max,temperature_2m_min")
                 c, f = d["current"], d["daily"]
                 self.weather = {
                     "city": g.get("name", city),
                     "temp": round(c["temperature_2m"]),
                     "sky": sky_name(c["weather_code"]),
+                    "feels": round(c.get("apparent_temperature", c["temperature_2m"])),
                     "days": [(t[5:], sky_name(k), round(hi), round(lo)) for t, k, hi, lo in zip(
                         f["time"], f["weather_code"], f["temperature_2m_max"], f["temperature_2m_min"])]
                 }
@@ -5219,7 +5492,7 @@ class SettingsDialog(QDialog):
         gridw = QWidget()
         gridw.setLayout(grid)
         v.addWidget(gridw)
-        note = QLabel("Müzik her zaman görünür. Bu seçim yalnızca çentiği etkiler.")
+        note = QLabel("Ana Sayfa ve Müzik her zaman görünür. Bu seçim yalnızca çentiği etkiler.")
         note.setObjectName("sub")
         note.setWordWrap(True)
         v.addWidget(note)

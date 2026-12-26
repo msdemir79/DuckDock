@@ -2,6 +2,27 @@
 
 DuckDock'un önemli değişiklikleri bu dosyada tutulur. Sürümler `MAJOR.MINOR.PATCH` biçimini izler; tarihler ISO 8601 (YYYY-AA-GG) düzenindedir. En yeni sürüm en üsttedir.
 
+## [1.6.0] - 2026-12-27
+
+**Ana Sayfa panosu, yenilenen Namaz ve Hava sayfaları**
+
+### Eklenenler
+
+- **Ana Sayfa sekmesi (`home`):** Çentiğin yeni varsayılan sayfası; dört modülü yan yana gösterir:
+  - **Müzik mini kartı:** Kapak, başlık/sanatçı, önceki / oynat-duraklat / sonraki (tıklanabilir).
+  - **Hafta şeridi:** İçinde bulunulan haftanın 7 günü (`Pt`–`Pz`); bugün vurgulanır. Altında "Sonraki vakit" (ad + saat) ve "X sa Y dk kaldı" geri sayımı yer alır.
+  - **Hava mini kartı:** İkon, sıcaklık, durum ve şehir.
+  - **Su halkası:** Yüzde halkası, "n / hedef bardak" ve "+1 bardak" düğmesi.
+  - Bloklara tıklamak ilgili sekmeye gider (müzik, hava, takvim, su); oynat düğmeleri çalışır.
+- **Yenilenen Namaz sayfası:** Solda ilerleme yaylı halka (içinde sonraki vakit adı + saati), ortada büyük vakit adı, "HH:MM:SS kaldı" geri sayımı, ilerleme çubuğu ve "önceki → sonraki" satırı; sağda Konum + şehir; altta 6 vakit çipi (İmsak…Yatsı), sıradaki vakit vurgulu.
+- **Yenilenen Hava sayfası:** Solda haftanın min–maks aralığına göre gradyan yay çizen sıcaklık halkası (içinde sıcaklık + durum, altında "şehir · hissedilen X°"); sağda 4 günlük liste (Bugün/Yarın/Pzt…, ikon, en düşük, gradyanlı aralık barı, en yüksek). Open-Meteo'dan `apparent_temperature` (hissedilen sıcaklık) da alınıyor; yağmur/kar/şimşek efektleri korunuyor.
+
+### Değişenler
+
+- Çentikte artık 8 sekme var: **Ana Sayfa**, Müzik, Sistem, Su, Namaz, Hava, Raf, Takvim. Varsayılan açılış sayfası **Ana Sayfa** oldu.
+- **Ayarlar > Çentik** sayfasındaki not "Ana Sayfa ve Müzik her zaman görünür" olarak güncellendi; `OPTIONAL` sekme listesi değişmedi (Sistem, Su, Namaz, Hava, Raf, Takvim).
+- **Sürüm:** `APP_VERSION` ve `installer.iss` 1.6.0'a yükseltildi.
+
 ## [1.5.1] - 2026-12-27
 
 **Görevler sekmesi kaldırıldı; takvim ve ses denetimi yenilendi**
