@@ -10,7 +10,8 @@ import duckfx
 
 from PySide6.QtCore import (Qt, QTimer, QRectF, QPointF, QPropertyAnimation, QEasingCurve,
                             QFileInfo, QLockFile, QSize, QPoint, QStandardPaths, Property,
-                            QDateTime, QLocale, QUrl, QObject, Signal, QAbstractNativeEventFilter)
+                            QDateTime, QDate, QLocale, QUrl, QObject, Signal,
+                            QAbstractNativeEventFilter)
 from PySide6.QtGui import (QPainter, QColor, QPixmap, QIcon, QPen, QFont, QFontMetrics,
                            QPolygonF, QPainterPath, QFontDatabase, QImage, qGray,
                            QLinearGradient, QDesktopServices, QCursor)
@@ -19,10 +20,10 @@ from PySide6.QtWidgets import (QApplication, QWidget, QMenu, QFileDialog, QDialo
                                QSlider, QLabel, QColorDialog, QComboBox, QAbstractButton,
                                QStackedWidget, QScrollArea, QFrame, QLineEdit, QPlainTextEdit,
                                QFileIconProvider, QMessageBox, QSystemTrayIcon, QListWidgetItem,
-                               QGraphicsDropShadowEffect, QInputDialog, QCheckBox, QSpinBox)
+                               QGraphicsDropShadowEffect, QCheckBox, QSpinBox)
 
 APP = "DuckDock"
-APP_VERSION = "1.5.0"
+APP_VERSION = "1.5.1"
 LEGACY_APP = "TopDock"
 CFG_DIR = Path(os.environ.get("APPDATA", str(Path.home()))) / APP
 CFG_FILE = CFG_DIR / "settings.json"
@@ -81,7 +82,6 @@ DEFAULTS = {
     "ui_mode": "notch",      # dock | notch (üst çentik)
     "notch_eyes": True,     # boşta hapın içinde göz animasyonu
     "notch_hover_open": True,   # üzerine gelince açılsın (kapalıysa tıklayınca açılır)
-    "tasks": [],
     "shelf": [],
     "prayer_city": "Istanbul",
     "notch_dock": True,         # çentik modunda alttaki dock
@@ -128,7 +128,7 @@ def load_cfg():
     if "show_settings" in cfg:                      # eski sürümden geçiş
         if cfg.pop("show_settings") is False:
             cfg["gear_mode"] = "never"
-    for key in ("ai_api_key", "focus", "cfg_version"):   # kaldırılan/ölü ayar anahtarları
+    for key in ("ai_api_key", "focus", "cfg_version", "tasks"):   # kaldırılan/ölü ayar anahtarları
         cfg.pop(key, None)
     hid = cfg.get("hidden_tabs")
     if isinstance(hid, list):                       # kaldırılan sekmelerin ayar izini düş
@@ -3486,11 +3486,11 @@ class DeskWidget(QWidget):
 
 class Notch(QWidget):
     """Çentik arayüzü: boşta ekranın tepesinde kompakt bir hap (gözler + saat);
-    üzerine gelince / tıklayınca müzik, sistem ve görev sayfaları açılır.
+    üzerine gelince / tıklayınca müzik, sistem, hava, takvim gibi sayfalar açılır.
     İmleç çekilince ya da dışarı tıklanınca kendini toplar; Ctrl+Alt+N sabitler."""
     PILL_W, PILL_H = 176, 34
     PANEL_W, PANEL_H = 740, 248
-    TABS = (("Müzik", "music"), ("Sistem", "sys"), ("Görevler", "tasks"),
+    TABS = (("Müzik", "music"), ("Sistem", "sys"),
             ("Su", "water"), ("Namaz", "prayer"), ("Hava", "weather"), ("Raf", "shelf"),
             ("Takvim", "cal"))
 
@@ -3546,6 +3546,8 @@ class Notch(QWidget):
         self.wx_timer.timeout.connect(self.update)
         self._sysinfo = {}
         self.netmeter = ducksys.NetMeter()
+        self.cal_offset = 0          # takvim: bugüne göre ay farkı
+        self.cal_sel = None          # seçili gün (QDate) ya da None = bugün
 
         if not hasattr(self, "prayers"):
             self.prayers = {}
@@ -3829,24 +3831,58 @@ class Notch(QWidget):
                 self._text(p, QRectF(r.x(), r.y() + 96, r.width(), 30), t, 16, bold=True)
             return
         if self.page == "cal":
-            import calendar
-            today = QDateTime.currentDateTime().date()
-            for col, month in enumerate((today, today.addMonths(1))):
-                card = QRectF(18 + col * (W - 28) / 2, 44, (W - 46) / 2, 196)
-                self._card(p, card, "#312e81" if col == 0 else "#1e293b", "#0f172a")
-                self._text(p, QRectF(card.x(), card.y() + 4, card.width(), 22),
+            today = QDate.currentDate()
+            sel = getattr(self, "cal_sel", None) or today
+            cards = L["cal_cards"]
+            for ci, month in enumerate(self._cal_months()):
+                card = cards[ci]
+                self._card(p, card, "#312e81" if ci == 0 else "#1e293b", "#0f172a")
+                self._text(p, QRectF(card.x() + 30, card.y() + 3, card.width() - 60, 22),
                            QLocale.system().toString(month, "MMMM yyyy"), 11, bold=True)
-                cw = (card.width() - 20) / 7
-                rows = [["Pt", "Sa", "Ça", "Pe", "Cu", "Ct", "Pz"]] + calendar.monthcalendar(month.year(), month.month())
-                for y, week in enumerate(rows):
-                    for c, day in enumerate(week):
-                        r = QRectF(card.x() + 10 + c * cw, card.y() + 30 + y * 23, cw, 21)
-                        if col == 0 and day == today.day():
-                            p.setPen(Qt.NoPen)
-                            p.setBrush(QColor("#f43f5e"))
-                            p.drawEllipse(r.center(), 11, 11)
-                        color = "#94a3b8" if y == 0 else "#fda4af" if c > 4 else "#ffffff"
-                        self._text(p, r, str(day or ""), 9, color)
+                for key, arrow in (("cal_prev", "\u2039"), ("cal_next", "\u203a")):
+                    r = L[key]
+                    if self.hover == ("calnav", -1 if key == "cal_prev" else 1):
+                        p.setPen(Qt.NoPen)
+                        hc = QColor(fg)
+                        hc.setAlpha(30)
+                        p.setBrush(hc)
+                        p.drawEllipse(r.center(), 11, 11)
+                    self._text(p, r, arrow, 14, "#e2e8f0", bold=True)
+                cw2 = (card.width() - 20) / 7
+                for c, wd in enumerate(("Pt", "Sa", "\u00c7a", "Pe", "Cu", "Ct", "Pz")):
+                    self._text(p, QRectF(card.x() + 10 + c * cw2, card.y() + 28, cw2, 16),
+                               wd, 7.5, "#94a3b8")
+            for rect, date_ in L["cal_cells"]:
+                is_sel = date_ == sel
+                is_today = date_ == today
+                if self.hover == ("calday", date_) and not is_sel:
+                    p.setPen(Qt.NoPen)
+                    hc = QColor(fg)
+                    hc.setAlpha(26)
+                    p.setBrush(hc)
+                    p.drawEllipse(rect.center(), 10, 10)
+                if is_today and not is_sel:
+                    p.setPen(QPen(QColor("#38bdf8"), 1.5))
+                    p.setBrush(Qt.NoBrush)
+                    p.drawEllipse(rect.center(), 10, 10)
+                if is_sel:
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(QColor("#0ea5e9"))
+                    p.drawEllipse(rect.center(), 10, 10)
+                col = "#ffffff" if is_sel else ("#fda4af" if date_.dayOfWeek() > 5 else
+                                                ("#7dd3fc" if is_today else "#e2e8f0"))
+                self._text(p, rect, str(date_.day()), 8.5, col)
+            sel_txt = QLocale.system().toString(sel, "d MMMM yyyy, dddd")
+            self._text(p, QRectF(18, 226, W - 112, 16), "Seçili: " + sel_txt, 8.5, "#cbd5e1",
+                       Qt.AlignLeft | Qt.AlignVCenter)
+            btn = L["cal_today"]
+            if self.hover == ("caltoday", None):
+                p.setPen(Qt.NoPen)
+                hc = QColor(fg)
+                hc.setAlpha(30)
+                p.setBrush(hc)
+                p.drawRoundedRect(btn, 8, 8)
+            self._text(p, btn, "Bugün", 8.5, "#7dd3fc", bold=True)
             return
         hero = QRectF(18, 46, W - 36, 116)
         n, goal = self._water(), self.dock.cfg.get("water_goal", 8)
@@ -3897,9 +3933,10 @@ class Notch(QWidget):
             L["artist"] = QRectF(x0 + 112, py + 30, tw, 17)
             for i, nm in enumerate(("prev", "play", "next")):
                 L["btn_" + nm] = QRectF(x0 + 112 + i * 44, py + 56, 34, 34)
-            L["spk"] = QRectF(x0, py + 112, 26, 26)
-            L["vol_track"] = QRectF(x0 + 36, py + 122, (x1 - 70) - (x0 + 36), 5)
-            L["vol_pct"] = QRectF(x1 - 64, py + 112, 60, 26)
+            L["vol_pill"] = QRectF(x0, py + 112, 232, 28)
+            L["spk"] = QRectF(x0 + 6, py + 114, 24, 24)
+            L["vol_track"] = QRectF(x0 + 38, py + 123, 118, 6)
+            L["vol_pct"] = QRectF(x0 + 162, py + 114, 62, 24)
         elif self.page == "sys":
             ring_y = py + 37
             centers = [W * k / 8 for k in (1, 3, 5, 7)]
@@ -3912,7 +3949,7 @@ class Notch(QWidget):
                     L[f"tile_{row}_{i}"] = QRectF(x0 + i * (tw + 8), ty, tw, 38)
             L["bat_tile"] = L["tile_1_1"]
             L["vol_tile"] = L["tile_1_2"]
-        elif self.page in ("water", "prayer", "weather", "cal"):
+        elif self.page in ("water", "prayer", "weather"):
             L["big"] = QRectF(x0, py + 8, x1 - x0, 76)
             n = len(self._buttons())
             for i in range(n):
@@ -3924,14 +3961,34 @@ class Notch(QWidget):
                 L[f"srow_{i}"] = QRectF(x0, y, x1 - x0, 28)
                 L[f"sdel_{i}"] = QRectF(x1 - 22, y + 7, 14, 14)
             L["sadd"] = QRectF(x0, py + 152, x1 - x0, 28)
-        else:
-            for i in range(5):
-                y = py + i * 30
-                L[f"row_{i}"] = QRectF(x0, y, x1 - x0, 28)
-                L[f"chk_{i}"] = QRectF(x0 + 6, y + 6, 16, 16)
-                L[f"del_{i}"] = QRectF(x1 - 22, y + 7, 14, 14)
-            L["add"] = QRectF(x0, py + 152, x1 - x0, 28)
+        elif self.page == "cal":
+            cw = (W - 46) / 2
+            L["cal_cards"] = [QRectF(18, 44, cw, 178), QRectF(18 + (W - 28) / 2, 44, cw, 178)]
+            L["cal_prev"] = QRectF(L["cal_cards"][0].left() + 4, 46, 24, 22)
+            L["cal_next"] = QRectF(L["cal_cards"][1].right() - 28, 46, 24, 22)
+            L["cal_today"] = QRectF(x1 - 70, 224, 70, 18)
+            L["cal_cells"] = self._cal_cells(L["cal_cards"])
         return L
+
+    def _cal_months(self):
+        """Takvimde gösterilen iki ay (cal_offset'e göre)."""
+        today = QDate.currentDate()
+        first = QDate(today.year(), today.month(), 1).addMonths(int(getattr(self, "cal_offset", 0)))
+        return [first, first.addMonths(1)]
+
+    def _cal_cells(self, cards):
+        """Takvim ızgarası: [(QRectF, QDate), ...]; çizim ve tıklama aynı geometriyi kullanır."""
+        import calendar
+        cells = []
+        for ci, month in enumerate(self._cal_months()):
+            card = cards[ci]
+            cw = (card.width() - 20) / 7
+            for r, week in enumerate(calendar.monthcalendar(month.year(), month.month())):
+                for c, day in enumerate(week):
+                    if day:
+                        rect = QRectF(card.x() + 10 + c * cw, card.y() + 48 + r * 20, cw, 20)
+                        cells.append((rect, QDate(month.year(), month.month(), day)))
+        return cells
 
     # ---------- çizim ----------
     def paintEvent(self, e):
@@ -4034,8 +4091,6 @@ class Notch(QWidget):
             self._paint_shelf(p, L, fg, dim)
         elif self.page in ("water", "prayer", "weather", "cal"):
             self._paint_extra(p, L, fg, dim)
-        else:
-            self._paint_tasks(p, L, fg, dim)
 
     def _draw_pin(self, p, r, fg, active, hov):
         if hov or active:
@@ -4111,27 +4166,29 @@ class Notch(QWidget):
             draw_media_btn(p, kind, r, fg)
         vol = self.dock.vol
         muted = bool(vol and vol[1])
+        pill = L["vol_pill"]
+        hot = self.hover in (("vol", None), ("mute", None))
+        p.setPen(QPen(QColor(255, 255, 255, 50 if hot else 34), 1))
+        p.setBrush(QColor(255, 255, 255, 22 if hot else 12))
+        p.drawRoundedRect(pill, pill.height() / 2, pill.height() / 2)
         self._draw_spk_small(p, L["spk"], dim if muted else fg, muted)
         tr = L["vol_track"]
-        track = QColor(fg)
-        track.setAlpha(34)
         p.setPen(Qt.NoPen)
-        p.setBrush(track)
-        p.drawRoundedRect(tr, 2.5, 2.5)
+        p.setBrush(QColor(255, 255, 255, 42))
+        p.drawRoundedRect(tr, tr.height() / 2, tr.height() / 2)
         pct = (vol[0] if vol else 0) / 100.0
-        acc = QColor(14, 165, 183) if not muted else QColor(fg)
-        if muted:
-            acc.setAlpha(90)
+        acc = QColor(14, 165, 183) if not muted else QColor(255, 255, 255, 120)
         p.setBrush(acc)
-        p.drawRoundedRect(QRectF(tr.left(), tr.top(), tr.width() * pct, tr.height()), 2.5, 2.5)
+        p.drawRoundedRect(QRectF(tr.left(), tr.top(), max(tr.height(), tr.width() * pct), tr.height()),
+                          tr.height() / 2, tr.height() / 2)
         kx = tr.left() + tr.width() * pct
         p.setPen(QPen(QColor(0, 0, 0, 70), 1))
-        p.setBrush(QColor(240, 240, 240) if dark else QColor(255, 255, 255))
-        p.drawEllipse(QPointF(kx, tr.center().y()), 6.5, 6.5)
+        p.setBrush(QColor(245, 245, 245))
+        p.drawEllipse(QPointF(kx, tr.center().y()), 7.5, 7.5)
         p.setFont(self.sfont)
-        p.setPen(dim)
-        p.drawText(L["vol_pct"], Qt.AlignRight | Qt.AlignVCenter,
-                   "Kapalı" if muted else f"%{vol[0] if vol else 0}")
+        p.setPen(QColor("#e2e8f0") if not muted else dim)
+        p.drawText(L["vol_pct"], Qt.AlignLeft | Qt.AlignVCenter,
+                   "Sessiz" if muted else f"%{vol[0] if vol else 0}")
 
     def _draw_spk_small(self, p, r, col, muted):
         cx, cy = r.center().x(), r.center().y()
@@ -4278,77 +4335,6 @@ class Notch(QWidget):
         p.setPen(dim)
         p.drawText(add, Qt.AlignCenter, "+  Rafa dosya ekle")
 
-    def _paint_tasks(self, p, L, fg, dim):
-        tasks = self.dock.cfg.get("tasks", [])
-        vis = tasks[:5]
-        f = self.sfont
-        p.setFont(f)
-        fm = QFontMetrics(f)
-        fdel = QFont(f)
-        fdel.setBold(True)
-        fdel.setPointSizeF(10)
-        for i in range(min(5, len(vis))):
-            r, chk, dele = L[f"row_{i}"], L[f"chk_{i}"], L[f"del_{i}"]
-            t = vis[i]
-            done = bool(t.get("done"))
-            self._card(p, r, "#064e3b" if done else "#312e81", "#111827", 8)
-            fg, dim = QColor("#ffffff"), QColor("#94a3b8")
-            p.fillRect(QRectF(r.x(), r.y() + 6, 3, r.height() - 12), QColor("#34d399" if done else "#818cf8"))
-            if self.hover in (("chk", i), ("del", i)):
-                p.setPen(Qt.NoPen)
-                c = QColor(fg)
-                c.setAlpha(14)
-                p.setBrush(c)
-                p.drawRoundedRect(r, 7, 7)
-            p.setPen(QPen(QColor(14, 165, 183) if done else fg, 1.6))
-            p.setBrush(QColor(14, 165, 183) if done else Qt.NoBrush)
-            p.drawEllipse(chk)
-            if done:
-                pen = QPen(QColor(255, 255, 255), 1.8)
-                pen.setCapStyle(Qt.RoundCap)
-                pen.setJoinStyle(Qt.RoundJoin)
-                p.setPen(pen)
-                p.setBrush(Qt.NoBrush)
-                c = chk.center()
-                p.drawPolyline(QPolygonF([QPointF(c.x() - 3.4, c.y() + 0.2),
-                                          QPointF(c.x() - 0.8, c.y() + 3.0),
-                                          QPointF(c.x() + 3.6, c.y() - 3.0)]))
-            p.setFont(f)
-            p.setPen(dim if done else fg)
-            tw = dele.left() - chk.right() - 16
-            txt = fm.elidedText(t.get("text", ""), Qt.ElideRight, int(max(20, tw)))
-            p.drawText(QRectF(chk.right() + 10, r.top(), max(20, tw), r.height()),
-                       Qt.AlignLeft | Qt.AlignVCenter, txt)
-            if done:
-                y = r.center().y()
-                p.setPen(QColor(fg.red(), fg.green(), fg.blue(), 130))
-                p.drawLine(QPointF(chk.right() + 10, y),
-                           QPointF(chk.right() + 10 + fm.horizontalAdvance(txt), y))
-            p.setFont(fdel)
-            p.setPen(fg if self.hover == ("del", i) else dim)
-            p.drawText(dele, Qt.AlignCenter, "✕")
-        p.setFont(f)
-        if len(tasks) > 5:
-            p.setPen(dim)
-            p.drawText(QRectF(self.width() - 210, 12, 140, 14),
-                       Qt.AlignRight | Qt.AlignVCenter, f"… {len(tasks) - 5} görev daha")
-        add = L["add"]
-        if tasks:
-            n = sum(bool(t.get("done")) for t in tasks)
-            self._card(p, QRectF(add.x(), add.y(), max(16, add.width() * n / len(tasks)), add.height()),
-                       "#059669", "#0d9488", 8)
-            self._text(p, add.adjusted(0, 0, -12, 0), f"{n}/{len(tasks)} tamam", 9,
-                       align=Qt.AlignRight | Qt.AlignVCenter)
-            p.setFont(f)
-        pen = QPen(QColor(fg.red(), fg.green(), fg.blue(), 70), 1.2)
-        pen.setStyle(Qt.DashLine)
-        p.setPen(pen)
-        p.setBrush(Qt.NoBrush)
-        p.drawRoundedRect(add, 8, 8)
-        p.setFont(f)
-        p.setPen(dim)
-        p.drawText(add, Qt.AlignCenter, "+  Görev ekle")
-
     # ---------- fare ----------
     def _hit(self, pos):
         if self.k < 0.6:
@@ -4374,7 +4360,7 @@ class Notch(QWidget):
                 return ("mute", None)
             if L["bat_tile"].contains(pos):
                 return ("bat", None)
-        elif self.page in ("water", "prayer", "weather", "cal"):
+        elif self.page in ("water", "prayer", "weather"):
             for i in range(len(self._buttons())):
                 if L[f"act_{i}"].contains(pos):
                     return ("act", i)
@@ -4387,15 +4373,16 @@ class Notch(QWidget):
                     return ("srow", i)
             if L["sadd"].contains(pos):
                 return ("sadd", None)
-        else:
-            tasks = self.dock.cfg.get("tasks", [])
-            for i in range(min(5, len(tasks))):
-                if L[f"del_{i}"].adjusted(-2, -2, 2, 2).contains(pos):
-                    return ("del", i)
-                if L[f"row_{i}"].contains(pos):
-                    return ("chk", i)
-            if L["add"].contains(pos):
-                return ("add", None)
+        elif self.page == "cal":
+            for rect, date_ in L.get("cal_cells", []):
+                if rect.contains(pos):
+                    return ("calday", date_)
+            if L["cal_prev"].contains(pos):
+                return ("calnav", -1)
+            if L["cal_next"].contains(pos):
+                return ("calnav", 1)
+            if L["cal_today"].contains(pos):
+                return ("caltoday", None)
         return (None, None)
 
     def mousePressEvent(self, e):
@@ -4414,13 +4401,7 @@ class Notch(QWidget):
             self.update()
         if self.drag_vol:
             self._set_vol(e.position().x())
-        cur = h[0]
-        if cur == "vol":
-            self.setCursor(Qt.SizeHorCursor)
-        elif h != (None, None):
-            self.setCursor(Qt.PointingHandCursor)
-        else:
-            self.setCursor(Qt.ArrowCursor)
+        self.setCursor(Qt.PointingHandCursor if h != (None, None) else Qt.ArrowCursor)
 
     def mouseReleaseEvent(self, e):
         if e.button() != Qt.LeftButton:
@@ -4455,12 +4436,16 @@ class Notch(QWidget):
             self._toggle_mute()
         elif kind == "bat":
             QDesktopServices.openUrl(QUrl("ms-settings:batterysaver"))
-        elif kind == "chk":
-            self._toggle_task(arg)
-        elif kind == "del":
-            self._del_task(arg)
-        elif kind == "add":
-            self._add_task()
+        elif kind == "calday":
+            self.cal_sel = arg
+            self.update()
+        elif kind == "calnav":
+            self.cal_offset = max(-60, min(60, getattr(self, "cal_offset", 0) + arg))
+            self.update()
+        elif kind == "caltoday":
+            self.cal_offset = 0
+            self.cal_sel = None
+            self.update()
         elif kind == "srow":
             shelf = self.dock.cfg.get("shelf", [])
             if 0 <= arg < len(shelf):
@@ -4510,30 +4495,23 @@ class Notch(QWidget):
             self.dock.vol = endpoint_volume(0)
             self.update()
 
-    def _toggle_task(self, i):
-        tasks = self.dock.cfg.get("tasks", [])
-        if 0 <= i < len(tasks):
-            tasks[i]["done"] = not tasks[i].get("done")
-            save_cfg(self.dock.cfg)
-            self.update()
-
-    def _del_task(self, i):
-        tasks = self.dock.cfg.get("tasks", [])
-        if 0 <= i < len(tasks):
-            del tasks[i]
-            save_cfg(self.dock.cfg)
-            self.hover = None
-            self.update()
-
-    def _add_task(self):
-        text, ok = QInputDialog.getText(self, "Yeni görev", "Görev:")
-        if ok and text.strip():
-            tasks = self.dock.cfg.setdefault("tasks", [])
-            tasks.insert(0, {"text": text.strip()[:120], "done": False})
-            save_cfg(self.dock.cfg)
-            self.update()
-
     # ---------- olaylar ----------
+    def wheelEvent(self, e):
+        """Müzik sayfasındaki ses hapı üzerinde tekerlek: sesi %5 adımlarla ayarla."""
+        if self.page == "music" and self.k > 0.5:
+            r = self.panel_layout().get("vol_pill")
+            if r is not None and r.contains(e.position()):
+                v = self.dock.vol
+                if v is not None:
+                    step = 5 if e.angleDelta().y() > 0 else -5
+                    nv = endpoint_volume(0, set_pct=max(0, min(100, v[0] + step)))
+                    if nv is not None:
+                        self.dock.vol = nv
+                        self.update()
+                    e.accept()
+                    return
+        super().wheelEvent(e)
+
     def enterEvent(self, e):
         if self.dock.cfg.get("notch_hover_open", True) and self.k < 0.6:
             self.set_open(True)
@@ -5241,7 +5219,7 @@ class SettingsDialog(QDialog):
         gridw = QWidget()
         gridw.setLayout(grid)
         v.addWidget(gridw)
-        note = QLabel("Müzik ve Görevler her zaman görünür. Bu seçim yalnızca çentiği etkiler.")
+        note = QLabel("Müzik her zaman görünür. Bu seçim yalnızca çentiği etkiler.")
         note.setObjectName("sub")
         note.setWordWrap(True)
         v.addWidget(note)

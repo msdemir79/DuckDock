@@ -224,7 +224,7 @@ class Extras:
         off = self.cfg.get("hidden_tabs", [])
         self.n.TABS = tuple(t for t in type(self.n).TABS if t[1] not in off)
         if self.n.page not in [t[1] for t in self.n.TABS]:
-            self.n.page = self.n.TABS[0][1] if self.n.TABS else "tasks"
+            self.n.page = self.n.TABS[0][1] if self.n.TABS else "music"
         # panel genişliği görünen sekme sayısına göre (içerik sığsın diye en az 600)
         self.n.PANEL_W = min(type(self.n).PANEL_W, max(600, 65 * len(self.n.TABS) + 100))
         self.n._apply_geo()
@@ -259,7 +259,7 @@ class Extras:
 
     def tick(self):
         now = QDateTime.currentDateTime()
-        day, hm = now.toString("yyyy-MM-dd"), now.toString("HH:mm")
+        day = now.toString("yyyy-MM-dd")
         self.n._load_prayers()
         nxt = self.next_prayer()
         before = self.cfg.get("remind_prayer", 10)
@@ -270,11 +270,6 @@ class Extras:
         if every and time.monotonic() - self.water_at >= every * 60:
             self.water_at = time.monotonic()
             self.notify("Su içme zamanı")
-        for t in self.cfg.get("tasks", []):          # "14:30 Toplantı" gibi görevler
-            text = t.get("text", "")
-            if text.startswith(hm + " ") and not t.get("done") and (day, text) not in self.said:
-                self.said.add((day, text))
-                self.notify("Görev: " + text[6:])
         if self.music():
             size = (112, 26)
         else:

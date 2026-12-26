@@ -6,12 +6,12 @@
 
 <p align="center">
   <strong>Windows 10/11 için üst çentik + macOS tarzı dock.</strong><br>
-  Sürüm 1.5.0 · PySide6 · Tek geliştirici: <a href="https://github.com/msdemir79">msdemir79</a> · Depo: <a href="https://github.com/msdemir79/DuckDock">msdemir79/DuckDock</a>
+  Sürüm 1.5.1 · PySide6 · Tek geliştirici: <a href="https://github.com/msdemir79">msdemir79</a> · Depo: <a href="https://github.com/msdemir79/DuckDock">msdemir79/DuckDock</a>
 </p>
 
 DuckDock, ekranın üst ortasında duran üst çentiği macOS tarzı bir alt dock ile birleştiren PySide6 tabanlı bir Windows 10/11 uygulamasıdır. Boştayken ekranın üst ortasında yalnızca gözleri, saati ve çalan şarkının notunu gösteren kompakt bir hap olarak durur; üzerine gelince ya da tıklayınca sekmeli panele açılır. Alttaki dock'tan uygulamalarınızı başlatabilir, açık pencereleri görebilir; pencereleri genie animasyonuyla küçültüp geri yükleyebilirsiniz. Canlı hava efektleri, ayrıntılı Sistem ekranı, masaüstü widget'ı, hatırlatıcılar, `Ctrl+Shift+Space` not/pano paneli ve sekiz sayfalık tek ayar merkezi günlük kullanımı tamamlar.
 
-Hesap, abonelik ya da bulut senkronizasyonu gerekmez. Ayar, görev, not ve raf bilgileri bilgisayarınızda kalır; yalnızca şarkı sözleri, hava durumu, namaz vakitleri ve güncelleme denetimi için internet kullanılır (bkz. [Gizlilik](#gizlilik)).
+Hesap, abonelik ya da bulut senkronizasyonu gerekmez. Ayar, not ve raf bilgileri bilgisayarınızda kalır; yalnızca şarkı sözleri, hava durumu, namaz vakitleri ve güncelleme denetimi için internet kullanılır (bkz. [Gizlilik](#gizlilik)).
 
 ## İçindekiler
 
@@ -35,27 +35,27 @@ Hesap, abonelik ya da bulut senkronizasyonu gerekmez. Ayar, görev, not ve raf b
 - **Açılan panel:** Hapın üzerine gelmek ya da tıklamak paneli açar. Sabit değilken dışarı tıklamak veya imleci bir süre dışarıda bırakmak çentiği yeniden toplar. **Ayarlar > Çentik > Üzerine gelince aç** kapatılırsa çentik yalnızca tıklayınca açılır.
 - **Sabitleme:** `Ctrl+Alt+N` çentiği sabitler / sabiti kaldırır. Paneldeki sabitleme (raptiye) düğmesi de aynı işi yapar; sistem tepsisi menüsündeki **Notch'u Aç** ise çentiği sabitlenmiş olarak açar.
 - **Gözler:** Boştaki gözler imleci izler ve rastgele aralıklarla göz kırpar. **Ayarlar > Çentik > Notch Gözleri** ile kapatılabilir.
-- **Sekmeler:** Panelin üstünde sekiz sekme bulunur; aşağıdaki tabloda özetlenmiştir.
+- **Sekmeler:** Panelin üstünde yedi sekme bulunur; aşağıdaki tabloda özetlenmiştir.
 
 ### Çentik sekmeleri
 
-Sistem, Su, Namaz, Hava, Raf ve Takvim sekmeleri **Ayarlar > Çentik > Çentikte görünen sekmeler** onay kutularıyla gizlenebilir. Müzik ve Görevler her zaman görünür kalır.
+Sistem, Su, Namaz, Hava, Raf ve Takvim sekmeleri **Ayarlar > Çentik > Çentikte görünen sekmeler** onay kutularıyla gizlenebilir. Müzik her zaman görünür kalır.
 
 | Sekme | Ne yapar? |
 | --- | --- |
-| **Müzik** | Kapak, başlık/sanatçı, önceki / oynat-duraklat / sonraki düğmeleri, ses kaydırıcısı, eşzamanlı şarkı sözleri (LRCLIB) ve sessizken kapanan ekolayzır çubukları. |
+| **Müzik** | Kapak, başlık/sanatçı, önceki / oynat-duraklat / sonraki düğmeleri, kompakt ses hapı (hoparlör simgesi + kaydırıcı + % değeri), eşzamanlı şarkı sözleri (LRCLIB) ve sessizken kapanan ekolayzır çubukları. |
 | **Sistem** | Dört gösterge halkası (CPU, RAM, Sıcaklık, Fan) ve 2×4 bilgi döşemesi: Disk, Bellek, Çalışma süresi, Süreç, Ağ, Pil, Ses, Çekirdek. Ayrıntılar aşağıda. |
-| **Görevler** | Görev ekleme, tamamlama ve silme. |
 | **Su** | Günlük bardak sayacı ve hedefi; `+1 bardak` ve `Geri al` düğmeleri. |
 | **Namaz** | Aladhan'dan günün vakitleri ve sonraki vakit için geri sayım. |
 | **Hava** | Open-Meteo'dan anlık durum ve 4 günlük tahmin; ana kartta gökyüzüne göre canlı hava efekti. |
 | **Raf** | Dosyaları sürükle-bırak ya da dosya seçiciyle ekleme; satıra tıklayınca açma, `✕` ile raftan kaldırma. |
-| **Takvim** | Bu ay ve gelecek ayın takvimi. |
+| **Takvim** | İki ay yan yana; `‹` / `›` oklarıyla ay geçişi, güne tıklayarak seçim, bugün işareti ve **Bugün** düğmesi. |
 
 #### Müzik, şarkı sözleri ve ekolayzır
 
 - **Medya kaynağı:** Çalan şarkı bilgisi Windows medya denetimlerinden (SMTC) okunur; Spotify, tarayıcılar ve VLC gibi medya bilgisi yayınlayan uygulamalarla çalışır. `winrt-*` paketleri gereklidir.
-- **Müzik sekmesi:** Kapak, başlık/sanatçı, önceki / oynat-duraklat / sonraki ve ses kaydırıcısı.
+- **Müzik sekmesi:** Kapak, başlık/sanatçı, önceki / oynat-duraklat / sonraki düğmeleri ve kompakt ses hapı.
+- **Ses hapı:** Kompakt, yuvarlatılmış bir hap içinde hoparlör simgesi, ~118 px'lik kısa kaydırıcı ve ses yüzdesi (`%NN`; sessizken `Sessiz`) bulunur. Hoparlör simgesine tıklamak sesi kapatır/açar; hap üzerindeyken fare tekerleği sesi %5'lik adımlarla değiştirir. Hapın üzerine gelince imleç el şeklinde görünür.
 - **Eşzamanlı sözler:** Parça adı ve sanatçı LRCLIB'de aranır; zaman damgalı sözler çalan konuma göre gösterilir.
 - **Ekolayzır:** Hoparlör çıkışı PyAudioWPatch ile dinlenir ve frekans bantları çizilir. Çubuklar ses kesilince kapanır; `PyAudioWPatch` kurulu değilse genel ses seviyesine göre hareket eder. Ses kaydedilmez, yalnızca ölçülür.
 
@@ -97,13 +97,12 @@ Hava sekmesindeki ana kart, Open-Meteo'dan gelen gökyüzü durumuna göre canl�
 
 Kartın gradyanı da duruma göre değişir (ör. Açık'ta parlak mavi, Fırtına'da koyu lacivert). Ana kartın yanındaki 4 günlük tahmin döşemeleri statik hava simgelerini korur.
 
-#### Görev, su, namaz, raf ve takvim
+#### Su, namaz, raf ve takvim
 
-- **Görevler:** Görev ekleyebilir, tamamlandı olarak işaretleyebilir ve silebilirsiniz. `14:30 Toplantı` biçimindeki görevler hatırlatıcı olarak da kullanılır.
 - **Su:** Günlük bardak sayacı gece yarısı sıfırlanır; hedef **Ayarlar > Hatırlatıcılar**'dan 1–16 bardak arasında ayarlanır (varsayılan 8).
 - **Namaz:** Vakitler Aladhan'dan alınır; sonraki vakit için geri sayım gösterilir. Vakit yaklaşınca hatırlatma süresi **Ayarlar > Hatırlatıcılar**'dan ayarlanır.
 - **Raf:** Dosyaları çentik panelinin üzerine sürükleyip bırakabilir ya da `+ Rafa dosya ekle` ile seçebilirsiniz. Satıra tıklamak dosyayı açar; `✕` yalnızca raf listesinden kaldırır, özgün dosyayı silmez. Raf dosyaların kopyasını tutmaz, yollarını saklar. Raf en fazla 5 dosya gösterir; daha fazlası için listeden dosya silmeniz gerekir.
-- **Takvim:** Bu ay ve gelecek ay yan yana gösterilir; bugünün tarihi işaretlenir.
+- **Takvim:** Bu ay ve gelecek ay yan yana gösterilir. Üstteki `‹` / `›` okları iki aylık görünümü birer ay ileri/geri kaydırır. Bir güne tıklamak onu seçer; seçili gün mavi dolgulu daireyle gösterilir, bugün ise (seçili değilse) halkayla işaretlenir. Alt satırda `Seçili: 27 Aralık 2026, Pazar` biçiminde seçili tarih yazar; **Bugün** düğmesi görünümü ve seçimi bugüne döndürür.
 
 ### Alttaki dock ve klasik mod
 
@@ -145,7 +144,6 @@ Kartı sürükleyerek taşıyabilirsiniz; konumu hatırlanır. Sağ tıklamak ka
 
 - **Su hatırlatması:** Varsayılan olarak 60 dakikada bir "Su içme zamanı" bildirimi. **Ayarlar > Hatırlatıcılar > Su hatırlatma aralığı** ile değiştirilir; `0` kapalı demektir.
 - **Namaz hatırlatması:** Sonraki vaktin öncesinde (varsayılan 10 dakika) bildirim. Süre **Ayarlar > Hatırlatıcılar > Namaz vaktine kadar uyar** ile değiştirilir; `0` kapalı demektir.
-- **Görev hatırlatması:** `14:30 Toplantı` biçiminde yazılan görevlerin saati gelince bildirim.
 - Bildirimler ekranın üstünde kısa bir kutu ve sesli uyarıyla görünür.
 - **Tam ekranda gizlenme:** Öndeki pencere tam ekransa çentik ve dock gizlenir. **Ayarlar > Hatırlatıcılar > Tam ekran uygulamalarda gizlen** ile kapatılabilir.
 
@@ -173,7 +171,7 @@ Kartı sürükleyerek taşıyabilirsiniz; konumu hatırlanır. Sağ tıklamak ka
 
 ### Tek ayar merkezi
 
-Sürüm 1.5.0 ile tüm uygulama ayarları tek yerde toplandı: **Ayarlar** penceresi. Pencereye sistem tepsisi menüsünden (**Ayarlar…**), dock üzerindeki çark düğmesinden ya da çentik panelindeki çark simgesinden ulaşabilirsiniz. Pencere sekiz sayfadan oluşur:
+Tüm uygulama ayarları tek yerde toplandı: **Ayarlar** penceresi. Pencereye sistem tepsisi menüsünden (**Ayarlar…**), dock üzerindeki çark düğmesinden ya da çentik panelindeki çark simgesinden ulaşabilirsiniz. Pencere sekiz sayfadan oluşur:
 
 | Sayfa | İçerik |
 | --- | --- |
@@ -238,7 +236,7 @@ Ayarlar penceresinin sayfaları ve içerikleri [Tek ayar merkezi](#tek-ayar-merk
 
 | Ne | Konum | Not |
 | --- | --- | --- |
-| Ayarlar | `%APPDATA%\DuckDock\settings.json` | Tercihler, görevler, not, su sayacı, raf yolları, namaz önbelleği ve widget konumu burada tutulur. |
+| Ayarlar | `%APPDATA%\DuckDock\settings.json` | Tercihler, not, su sayacı, raf yolları, namaz önbelleği ve widget konumu burada tutulur. |
 | Ayar yedeği | `%APPDATA%\DuckDock\settings.json.bak` | Kayıttan önce, mevcut `settings.json` geçerliyse güncellenen son iyi kopya. |
 | Geçici ayar dosyası | `%APPDATA%\DuckDock\settings.json.tmp` | Atomik kayıt sırasında kullanılır; normalde geride kalmaz. |
 | Günlük | `%LOCALAPPDATA%\DuckDock\logs\duckdock.log` | Dönen günlük dosyası; 512 KB'da bir döner, 2 yedek tutulur (`duckdock.log.1`, `duckdock.log.2`). |
@@ -305,7 +303,7 @@ build.bat
 
 ## Gizlilik
 
-DuckDock reklam göstermez, telemetri veya kullanım verisi toplamaz. Ayarlar, görevler, notlar, su sayacı ve raf yolları diske yazılır; pano geçmişi yalnızca bellekte tutulur. Bazı özellikler çalışmak için aşağıdaki çevrimiçi servislere bağlanır:
+DuckDock reklam göstermez, telemetri veya kullanım verisi toplamaz. Ayarlar, notlar, su sayacı ve raf yolları diske yazılır; pano geçmişi yalnızca bellekte tutulur. Bazı özellikler çalışmak için aşağıdaki çevrimiçi servislere bağlanır:
 
 | Özellik | Servis | Gönderilen veri | Ne zaman |
 | --- | --- | --- | --- |
@@ -315,7 +313,7 @@ DuckDock reklam göstermez, telemetri veya kullanım verisi toplamaz. Ayarlar, g
 | Güncelleme denetimi | GitHub (`api.github.com` ve sürüm indirmeleri) | Sürüm bilgisi ve uygulama sürümünü içeren kullanıcı aracısı; GitHub oturum bilgisi Git Credential Manager'dan alınır ve diske yazılmaz | Açılışta, 24 saatte bir veya **Güncellemeleri denetle** ile |
 | Sıcaklık ve fan | LibreHardwareMonitor | Yalnızca yerel adres (`localhost:8085`) | Sensör okumaları sırasında |
 
-- `settings.json` düz metin bir JSON dosyasıdır; şehir, görev metinleri, notlar ve raf dosya yolları gibi bilgileri içerir. Hassas bilgileri buraya yazmayın.
+- `settings.json` düz metin bir JSON dosyasıdır; şehir, notlar ve raf dosya yolları gibi bilgileri içerir. Hassas bilgileri buraya yazmayın.
 - Pano geçmişi yalnızca RAM'de tutulur; diske yazılmaz. Parola yöneticilerinin `ExcludeClipboardContent` ile işaretlediği içerikler kaydedilmez.
 - Ekolayzır yalnızca hoparlör çıkışının ses düzeyini ölçer; ses kaydetmez.
 - Sistem, disk, ağ hızı ve süreç bilgileri (`ducksys.py`) yerel Windows API'leriyle okunur; hiçbir yere gönderilmez.

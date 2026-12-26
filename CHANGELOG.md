@@ -2,6 +2,22 @@
 
 DuckDock'un önemli değişiklikleri bu dosyada tutulur. Sürümler `MAJOR.MINOR.PATCH` biçimini izler; tarihler ISO 8601 (YYYY-AA-GG) düzenindedir. En yeni sürüm en üsttedir.
 
+## [1.5.1] - 2026-12-27
+
+**Görevler sekmesi kaldırıldı; takvim ve ses denetimi yenilendi**
+
+### Kaldırılanlar
+
+- **Görevler sekmesi:** Çentikten Görevler sekmesi ve görev ekleme/tamamlama/silme akışı kaldırıldı. Çentikte artık yedi sekme var: Müzik, Sistem, Su, Namaz, Hava, Raf, Takvim.
+- **Görev hatırlatıcısı:** `14:30 Toplantı` biçimindeki görevlerin hatırlatılması kaldırıldı; su ve namaz hatırlatıcıları korunuyor.
+- **`tasks` ayar anahtarı:** Eski `settings.json` dosyalarındaki `tasks` kaydı yüklenirken temizleniyor.
+
+### Değişenler
+
+- **İnteraktif takvim:** `‹` / `›` oklarıyla ay ileri/geri gidilebiliyor (iki ay yan yana); bir güne tıklayınca seçiliyor (mavi dolgu), bugün halkayla işaretli. Alt satırda `Seçili: 27 Aralık 2026, Pazar` bilgisi ve **Bugün** düğmesi var.
+- **Ses hapı:** Müzik sekmesindeki ses denetimi kompakt, yuvarlatılmış bir hap oldu: hoparlör simgesi + kısa kaydırıcı (~118 px) + `%` değeri. Hoparlör simgesine tıklamak sessize alır/açar; hap üzerinde fare tekerleği sesi %5'lik adımlarla değiştirir; imleç el şeklinde görünür.
+- **Sürüm:** `APP_VERSION` ve `installer.iss` 1.5.1'e yükseltildi.
+
 ## [1.5.0] - 2026-12-27
 
 **Özellik turu: hava efektleri, zengin sistem ekranı, tek ayar merkezi, genie animasyonu**
