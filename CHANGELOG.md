@@ -2,6 +2,24 @@
 
 DuckDock'un önemli değişiklikleri bu dosyada tutulur. Sürümler `MAJOR.MINOR.PATCH` biçimini izler; tarihler ISO 8601 (YYYY-AA-GG) düzenindedir. En yeni sürüm en üsttedir.
 
+## [1.8.0] - 2026-12-27
+
+**DuckDock görev çubuğu: Windows görev çubuğunun yerine geçen tam genişlik bar**
+
+### Eklenenler
+
+- **Görev çubuğu modu (`taskbar_replace`, varsayılan `True`):** Çentik modu ve Alt Dock açıkken alt dock, ekranın en altına yapışık tam ekran genişliğinde bir görev çubuğuna dönüşür. Solda hızlı düğmeler (Başlat, Ara, Görev Görünümü, Bildirimler), sabitlenmiş uygulamalar, açık pencereler ve ayarlar (çark); sağda CPU/RAM blokları ile saat/tarih bulunur.
+- **CPU/RAM blokları:** Renkli nokta + `CPU`/`RAM` etiketi, büyük `%NN` değeri, durum sözcüğü (`Rahat` <35, `Orta` <65, `Meşgul` <85, `Yüksek` ≥85), ince dolgu çubuğu ve 8 karelik gösterge. CPU `#38bdf8`, RAM `#a78bfa`; `Ayarlar > Bilgi ve Medya`'daki CPU/RAM anahtarlarına uyar.
+- **Windows entegrasyonu:** Windows görev çubuğu (`Shell_TrayWnd` ve ikincil `Shell_SecondaryTrayWnd`) `ShowWindow(SW_HIDE)` ile gizlenir; `SPI_SETWORKAREA` ile çalışma alanı bar yüksekliği kadar (varsayılan 60 px) kısaltılır. Gizleme durumu saniyede bir tazelenir; Explorer görev çubuğunu geri açarsa yeniden gizlenir.
+- **Geri getirme:** `Ayarlar > Çentik > Windows görev çubuğu yerine geç` kapatılınca, çentik/dock modu değişince veya uygulama kapanınca Windows görev çubuğu ve çalışma alanı geri gelir; açılışta önceki oturumdan gizli kalmışsa geri gösterilir.
+- **Görünüm ve hata durumu:** Görev çubuğu modunda büyütme animasyonu ve ad etiketleri kapalıdır; pencere tam bar yüksekliğindedir, opaklık en az ~%92'dir. Sabitlenmiş öğe yukarı sürüklenerek kaldırılabilir. Gizleme başarısız olursa Tanılama günlüğüne "Windows görev çubuğu gizlenemedi; DuckDock'u yönetici olarak çalıştırmayı deneyin." uyarısı yazılır.
+
+### Değişenler
+
+- **Modül çubuğu → 2. görev çubuğu (modül çubuğu):** Alt dock üstündeki 620×82 px'lik şerit artık bu adla anılıyor; `Ayarlar > Çentik > 2. görev çubuğu (modül çubuğu)` anahtarıyla isteğe bağlı (varsayılan açık).
+- `DEFAULTS` sözlüğüne `taskbar_replace` (`True`) eklendi.
+- **Sürüm:** `APP_VERSION` ve `installer.iss` 1.8.0'a yükseltildi.
+
 ## [1.7.0] - 2026-12-27
 
 **Modül çubuğu: dock üstünde saat, müzik, pil ve CPU/RAM şeridi**

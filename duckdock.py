@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (QApplication, QWidget, QMenu, QFileDialog, QDialo
                                QGraphicsDropShadowEffect, QCheckBox, QSpinBox)
 
 APP = "DuckDock"
-APP_VERSION = "1.7.0"
+APP_VERSION = "1.8.0"
 LEGACY_APP = "TopDock"
 CFG_DIR = Path(os.environ.get("APPDATA", str(Path.home()))) / APP
 CFG_FILE = CFG_DIR / "settings.json"
@@ -97,6 +97,7 @@ DEFAULTS = {
     "widget_pos": None,         # masaüstü widget konumu [x, y]
     "module_bar": True,         # alt dock üstündeki modül şeridi
     "module_layout": 0,         # modül sırası (0-2; + düğmesi döndürür)
+    "taskbar_replace": True,    # Windows görev çubuğunu gizle; DuckDock görev çubuğu olsun
 }
 
 
@@ -857,6 +858,131 @@ def send_keys(vks):
         pass
 
 
+def _tray_windows():
+    """Windows görev çubuğu pencereleri (ana + ikincil ekranlar)."""
+    import ctypes
+    u = ctypes.windll.user32
+    u.FindWindowW.restype = ctypes.c_void_p
+    u.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
+    u.FindWindowExW.restype = ctypes.c_void_p
+    u.FindWindowExW.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_wchar_p]
+    out = []
+    h = u.FindWindowW("Shell_TrayWnd", None)
+    if h:
+        out.append(h)
+    h2 = None
+    while True:
+        h2 = u.FindWindowExW(None, h2, "Shell_SecondaryTrayWnd", None)
+        if not h2:
+            break
+        out.append(h2)
+    return out
+
+
+def win_tray_visible():
+    """Windows görev çubuğu şu an görünür mü?"""
+    try:
+        import ctypes
+        u = ctypes.windll.user32
+        hs = _tray_windows()
+        if not hs:
+            return True
+        return any(bool(u.IsWindowVisible(h)) for h in hs)
+    except Exception:
+        return True
+
+
+def win_tray_set(show):
+    """Windows görev çubuğunu göster (show=True) ya da gizle."""
+    try:
+        import ctypes
+        u = ctypes.windll.user32
+        u.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        u.SetWindowPos.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int,
+                                   ctypes.c_int, ctypes.c_int, ctypes.c_uint]
+        flags = 0x0001 | 0x0002 | (0x0040 if show else 0x0080)   # NOSIZE|NOMOVE|SHOWWINDOW/HIDEWINDOW
+        for h in _tray_windows():
+            u.ShowWindow(h, 5 if show else 0)                   # SW_SHOW / SW_HIDE
+            u.SetWindowPos(h, None, 0, 0, 0, 0, flags)
+        return True
+    except Exception:
+        return False
+
+
+def win_work_area():
+    """Geçerli çalışma alanı (sol, üst, sağ, alt)."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        r = wintypes.RECT()
+        ok = ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(r), 0)  # SPI_GETWORKAREA
+        if ok:
+            return (r.left, r.top, r.right, r.bottom)
+    except Exception:
+        pass
+    return None
+
+
+def win_set_work_area(rect):
+    """Çalışma alanını ayarlar (SPI_SETWORKAREA, kalıcı değil)."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        r = wintypes.RECT(int(rect[0]), int(rect[1]), int(rect[2]), int(rect[3]))
+        return bool(ctypes.windll.user32.SystemParametersInfoW(0x002F, 0, ctypes.byref(r), 2))
+    except Exception:
+        return False
+
+
+def stat_word(pct):
+    """CPU/RAM doluluk sözcüğü (görseldeki 'Orta' gibi)."""
+    if pct is None:
+        return "—"
+    if pct < 35:
+        return "Rahat"
+    if pct < 65:
+        return "Orta"
+    if pct < 85:
+        return "Meşgul"
+    return "Yüksek"
+
+
+def draw_stat_block(p, r, label, pct, color, fg, sfont, bigfont):
+    """CPU/RAM blok çizimi: renkli nokta + etiket, büyük yüzde, durum sözcüğü, çubuk, 8 kare."""
+    c = QColor(color)
+    dim = QColor(fg)
+    dim.setAlpha(140)
+    p.setPen(Qt.NoPen)
+    p.setBrush(c)
+    p.drawEllipse(QPointF(r.x() + 3, r.y() + 6), 2.2, 2.2)
+    p.setFont(sfont)
+    p.setPen(dim)
+    p.drawText(QRectF(r.x() + 8, r.y(), r.width() - 8, 12), Qt.AlignLeft | Qt.AlignVCenter, label)
+    p.setFont(bigfont)
+    p.setPen(fg)
+    p.drawText(QRectF(r.x(), r.y() + 10, r.width(), 20), Qt.AlignLeft | Qt.AlignVCenter,
+               "–" if pct is None else f"%{pct}")
+    p.setFont(sfont)
+    p.setPen(dim)
+    p.drawText(QRectF(r.x(), r.y() + 27, r.width(), 12), Qt.AlignLeft | Qt.AlignVCenter,
+               stat_word(pct))
+    bar = QRectF(r.x(), r.y() + 41, r.width(), 4)
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(fg.red(), fg.green(), fg.blue(), 40))
+    p.drawRoundedRect(bar, 2, 2)
+    v = 0.0 if pct is None else max(0.0, min(100.0, pct)) / 100.0
+    p.setBrush(c)
+    p.drawRoundedRect(QRectF(bar.x(), bar.y(), max(2.0, bar.width() * v), bar.height()), 2, 2)
+    n = 8
+    sw = 5.5
+    gap = (r.width() - n * sw) / (n - 1) if n > 1 else 0
+    fill = int(round(v * n))
+    for i in range(n):
+        p.setPen(Qt.NoPen)
+        p.setBrush(c if i < fill else QColor(fg.red(), fg.green(), fg.blue(), 40))
+        p.drawRoundedRect(QRectF(r.x() + i * (sw + gap), r.y() + 48, sw, 5.5), 1.4, 1.4)
+
+
 class _Win:
     def __init__(self):
         import ctypes
@@ -1444,6 +1570,13 @@ class Dock(QWidget):
         self.panel = None
         self.notch = None
         self.module_bar = None
+        self._tray_hidden = False
+        self._tray_warned = False
+        self._wa_saved = None
+        self._wa_custom = False
+        self.tb_blocks = []
+        self.tb_bigfont = QFont(self.font())
+        self.tb_bigfont.setPointSizeF(11.5)
         self.panel_hide = QTimer(self)
         self.panel_hide.setSingleShot(True)
         self.panel_hide.setInterval(350)
@@ -1544,6 +1677,17 @@ class Dock(QWidget):
         self.tfont.setBold(True)
         fm, fmb = QFontMetrics(self.sfont), QFontMetrics(self.tfont)
         self.art_s = int(self.base * 0.78)
+        self.tb_bigfont = QFont(self.tfont)
+        self.tb_bigfont.setPointSizeF(11.5)
+        if self.taskbar_mode():
+            self.media_w = 0
+            self.stats_w = 0
+            self.vol_w = 0
+            self.bat_w = 0
+            self.clock_w = (max(fmb.horizontalAdvance("00:00"), fm.horizontalAdvance("00 Mmm Mmm")) + 6) \
+                if c["show_clock"] else 0
+            self.info_w = self.clock_w
+            return
         has_media = c["show_media"] and self.media_info.get("has")
         if has_media and c.get("dock_style", "tiles") == "tiles":
             tw = max(96, min(150, fmb.horizontalAdvance(self.media_info.get("title") or "") + 6))
@@ -1576,6 +1720,8 @@ class Dock(QWidget):
         """Pencere boyutunu ve ikon boyutunu hesaplar; ekrana sığmazsa ikonları küçültür."""
         cfgb = int(self.cfg["icon_size"])
         self.maxs = float(self.cfg["max_scale"])
+        if self.taskbar_mode():
+            self.maxs = 1.0                     # görev çubuğunda büyütme yok (pencere tam bar boyu)
         g = QApplication.primaryScreen().geometry()
         extra_gear = 1 if (self.cfg["gear_mode"] == "hover" and not self.gear_on) else 0
         n_ic = sum(1 for k in self.cells if k["t"] != "sep") + extra_gear
@@ -1583,7 +1729,10 @@ class Dock(QWidget):
         self._apply_base(cfgb)
         if n_ic:
             fixed = (self.div + self.info_w if self.info_w else 0) + 2 * self.px + n_sep * (self.sepw + self.gap)
-            avail = g.width() * 0.88 - fixed
+            if self.taskbar_mode():
+                avail = g.width() - 300 - self.info_w
+            else:
+                avail = g.width() * 0.88 - fixed
             per = int(avail / n_ic - self.gap)
             if per < cfgb:
                 self._apply_base(max(18, per))
@@ -1600,8 +1749,12 @@ class Dock(QWidget):
         else:
             self.rest_bar_w = 200
         extra = int(self.base * (self.maxs - 1) * 2.2) + self.pad + 4
-        self.W = int(self.rest_bar_w + 2 * extra)
-        self.H = int(TOP + 2 * self.pad + self.base * self.maxs + LABEL_ZONE)
+        if self.taskbar_mode():
+            self.W = int(g.width())
+            self.H = int(2 * self.pad + self.base)
+        else:
+            self.W = int(self.rest_bar_w + 2 * extra)
+            self.H = int(TOP + 2 * self.pad + self.base * self.maxs + LABEL_ZONE)
         self.rest_bar_h = 2 * self.pad + self.base
         self.resize(self.W, self.H)
         self.reposition()
@@ -1611,8 +1764,14 @@ class Dock(QWidget):
     def at_bottom(self):
         return bool(self.cfg.get("ui_mode", "notch") == "notch" and self.cfg.get("notch_dock", True))
 
+    def taskbar_mode(self):
+        """Windows görev çubuğunun yerine geçen tam genişlik görev çubuğu modu."""
+        return bool(self.at_bottom() and self.cfg.get("taskbar_replace", True))
+
     def bar_top(self):
         if self.at_bottom():
+            if self.taskbar_mode():
+                return self.height() - (2 * self.pad + self.base)
             return self.height() - TOP - (2 * self.pad + self.base)
         return TOP
 
@@ -1625,6 +1784,20 @@ class Dock(QWidget):
         sizes = [self.sepw if self.cells[i]["t"] == "sep" else self.base * self.scales[i]
                  for i in range(n)]
         icon_w = (sum(sizes) + self.gap * (n - 1)) if n else 0
+        if self.taskbar_mode():
+            bar = QRectF(0, self.bar_top(), self.W, 2 * self.pad + self.base)
+            x = bar.left() + 14
+            rects = []
+            for i in range(n):
+                s = sizes[i]
+                h_ic = self.base if self.cells[i]["t"] == "sep" else s
+                y_ic = self.bar_top() + self.pad + (self.base - h_ic)
+                rects.append(QRectF(x, y_ic, s, h_ic))
+                x += s + self.gap
+            self.info_x = bar.right() - 14 - self.info_w
+            self.div_x = self.info_x - 10
+            self.tb_blocks = self._tb_blocks()
+            return bar, rects
         info = self.info_w
         if n and info:
             bar_w = icon_w + self.div + info + 2 * self.px
@@ -1647,8 +1820,36 @@ class Dock(QWidget):
         self.div_x = bar.left() + self.px + icon_w + self.div / 2
         return bar, rects
 
+    def _tb_blocks(self):
+        """Görev çubuğu modundaki CPU/RAM blokları: (anahtar, etiket, yüzde, renk, dikdörtgen)."""
+        keys = []
+        if self.cfg.get("show_cpu", True):
+            keys.append(("cpu", "CPU", self.cpu_pct, "#38bdf8"))
+        if self.cfg.get("show_ram", True):
+            keys.append(("ram", "RAM", self.ram_pct, "#a78bfa"))
+        bw, gap = 92.0, 10.0
+        total = len(keys) * bw + max(0, len(keys) - 1) * gap
+        x0 = self.info_x - 22 - total
+        y0 = self.bar_top() + 1
+        return [k + (QRectF(x0 + i * (bw + gap), y0, bw, 2 * self.pad + self.base - 2),)
+                for i, k in enumerate(keys)]
+
+    def draw_tb_stats(self, p, fg):
+        """Görev çubuğu modunda CPU/RAM bloklarını çizer (görseldeki gibi)."""
+        for _key, label, pct, color, r in getattr(self, "tb_blocks", []):
+            draw_stat_block(p, r, label, pct, color, fg, self.sfont, self.tb_bigfont)
+
     def rest_centers(self):
         n = len(self.cells)
+        cy = self.bar_top() + self.pad + self.base / 2
+        if self.taskbar_mode():
+            x = 14.0
+            out = []
+            for k in self.cells:
+                w = self.sepw if k["t"] == "sep" else self.base
+                out.append((x + w / 2, cy))
+                x += w + self.gap
+            return out
         icons_w = sum(self.sepw if k["t"] == "sep" else self.base for k in self.cells) \
             + self.gap * max(0, n - 1)
         total = icons_w + ((self.div + self.info_w) if (n and self.info_w) else self.info_w) + 2 * self.px
@@ -1778,6 +1979,7 @@ class Dock(QWidget):
         self.poll_windows()
         self.poll_sys()
         self.sync_module_bar()
+        self.sync_taskbar()
 
     def sync_module_bar(self):
         """Alt dock modül şeridini göster/gizle ve konumlandır."""
@@ -1800,6 +2002,55 @@ class Dock(QWidget):
             mb.update()
         except Exception:
             ducklog.log_exc("sync_module_bar")
+
+    def sync_taskbar(self):
+        """Görev çubuğu modu: Windows görev çubuğunu gizle, çalışma alanını ayarla."""
+        try:
+            want = self.taskbar_mode()
+            if want:
+                if win_tray_visible():
+                    win_tray_set(False)
+                if win_tray_visible() and not self._tray_warned:
+                    ducklog.get_logger().warning(
+                        "Windows görev çubuğu gizlenemedi; DuckDock'u yönetici olarak çalıştırmayı deneyin.")
+                    self._tray_warned = True
+                self._tray_hidden = True
+                g = QApplication.primaryScreen().geometry()
+                barh = 2 * self.pad + self.base
+                want_wa = (g.x(), g.y(), g.x() + g.width(), g.y() + g.height() - barh)
+                wa = win_work_area()
+                if wa and tuple(wa) != tuple(want_wa):
+                    if self._wa_saved is None and not self._wa_custom:
+                        self._wa_saved = wa
+                    win_set_work_area(want_wa)
+                    self._wa_custom = True
+            else:
+                if self._tray_hidden:
+                    win_tray_set(True)
+                    self._tray_hidden = False
+                if self._wa_custom:
+                    wa = self._wa_saved or win_work_area()
+                    if wa:
+                        win_set_work_area(wa)
+                    self._wa_custom = False
+                    self._wa_saved = None
+        except Exception:
+            ducklog.log_exc("sync_taskbar")
+
+    def restore_taskbar(self):
+        """Çıkışta Windows görev çubuğunu ve çalışma alanını geri getir."""
+        try:
+            if self._tray_hidden:
+                win_tray_set(True)
+                self._tray_hidden = False
+            if self._wa_custom:
+                wa = self._wa_saved or win_work_area()
+                if wa:
+                    win_set_work_area(wa)
+                self._wa_custom = False
+                self._wa_saved = None
+        except Exception:
+            pass
 
     def sync_services(self):
         if self.cfg["show_media"]:
@@ -1950,6 +2201,8 @@ class Dock(QWidget):
         g = QApplication.primaryScreen().geometry()
         x = g.x() + (g.width() - self.width()) // 2
         if self.at_bottom():
+            if self.taskbar_mode():
+                return QPoint(g.x(), g.y() + g.height() - self.height())
             a = QApplication.primaryScreen().availableGeometry()
             return QPoint(x, a.y() + a.height() - self.height())
         y = g.y() if show else g.y() - (self.height() - self.peek_h())
@@ -2256,15 +2509,21 @@ class Dock(QWidget):
 
         bar, rects = self.layout_rects()
         col = QColor(base)
-        col.setAlpha(int(max(30, self.cfg["opacity"]) * 2.55))
+        alpha = int(max(30, self.cfg["opacity"]) * 2.55)
+        if self.taskbar_mode():
+            alpha = max(alpha, 235)
+        col.setAlpha(alpha)
         p.setPen(QPen(QColor(255, 255, 255, 45) if dark else QColor(0, 0, 0, 40), 1))
         p.setBrush(col)
-        rad = self.cfg["radius"]
+        rad = 0 if self.taskbar_mode() else self.cfg["radius"]
         p.drawRoundedRect(bar, rad, rad)
+        if self.taskbar_mode():
+            p.setPen(QPen(QColor(255, 255, 255, 30) if dark else QColor(0, 0, 0, 24), 1))
+            p.drawLine(QPointF(bar.left(), bar.top() + 0.5), QPointF(bar.right(), bar.top() + 0.5))
 
         sep_col = QColor(fg)
         sep_col.setAlpha(45)
-        if self.cells and self.info_w:               # ikon alanı | bilgi alanı ayırıcısı
+        if self.cells and self.info_w and not self.taskbar_mode():   # ikon alanı | bilgi alanı ayırıcısı
             p.setPen(QPen(sep_col, 1))
             p.drawLine(QPointF(self.div_x, self.bar_top() + self.pad + 2), QPointF(self.div_x, self.bar_top() + self.pad + self.base - 2))
         if not self.cells and not self.info_w:
@@ -2331,12 +2590,15 @@ class Dock(QWidget):
                         p.drawEllipse(QPointF(cx, cy), 1.5, 1.5)
 
         self.draw_info(p, fg)
+        if self.taskbar_mode():
+            self.draw_tb_stats(p, fg)
 
         # alttaki etiket (ad / kaldırma uyarısı)
         text, red = None, False
         if self.dragged and self.drag_out:
             text, red = "Kaldırmak için bırak", True
-        elif self.cfg["show_labels"] and not self.dragged and 0 <= self.hover < len(self.cells):
+        elif (self.cfg["show_labels"] and not self.dragged and not self.taskbar_mode()
+              and 0 <= self.hover < len(self.cells)):
             text = self.cells[self.hover].get("name")
         if text:
             w, h = p.fontMetrics().horizontalAdvance(text) + 18, 22
@@ -2388,7 +2650,10 @@ class Dock(QWidget):
                 self.dragged = True
             if self.dragged:
                 bar, _ = self.layout_rects()
-                self.drag_out = my > bar.bottom() + 40
+                if self.taskbar_mode():
+                    self.drag_out = my < bar.top() - 40
+                else:
+                    self.drag_out = my > bar.bottom() + 40
                 if not self.drag_out:
                     cs = self.rest_centers()
                     cand = [i for i in range(len(self.items))]
@@ -2743,6 +3008,7 @@ class Dock(QWidget):
         self.reload()
         self.set_mode(self.cfg.get("ui_mode", "dock") == "notch")
         self.sync_module_bar()
+        self.sync_taskbar()
 
     # ---------- notch (üst çentik) ----------
     def notch_on(self):
@@ -2785,6 +3051,7 @@ class Dock(QWidget):
             self.update_appbar(force=True)
             self.update()
         self.sync_module_bar()
+        self.sync_taskbar()
 
     def open_notch(self):
         """Notch modundayken paneli sabitlenmiş olarak açar."""
@@ -2976,54 +3243,10 @@ class ModuleBar(QWidget):
             p.setPen(QColor("#facc15"))
             p.drawText(QRectF(cx - 20, cy + 22, 40, 12), Qt.AlignCenter, "⚡")
 
-    @staticmethod
-    def _load_word(pct):
-        if pct is None:
-            return "—"
-        if pct < 35:
-            return "Rahat"
-        if pct < 65:
-            return "Orta"
-        if pct < 85:
-            return "Meşgul"
-        return "Yüksek"
-
     def _paint_stats(self, p, R, fg, dim):
         for key, label, col in (("cpu", "CPU", "#38bdf8"), ("ram", "RAM", "#a78bfa")):
-            r = R[key]
             pct = self.dock.cpu_pct if key == "cpu" else self.dock.ram_pct
-            c = QColor(col)
-            p.setPen(Qt.NoPen)
-            p.setBrush(c)
-            p.drawEllipse(QPointF(r.x() + 3, r.y() + 6), 2.2, 2.2)
-            p.setFont(self.sfont)
-            p.setPen(dim)
-            p.drawText(QRectF(r.x() + 8, r.y(), r.width() - 8, 12),
-                       Qt.AlignLeft | Qt.AlignVCenter, label)
-            p.setFont(self.mfont)
-            p.setPen(fg)
-            p.drawText(QRectF(r.x(), r.y() + 10, r.width(), 18),
-                       Qt.AlignLeft | Qt.AlignVCenter,
-                       "–" if pct is None else f"%{pct}")
-            p.setFont(self.sfont)
-            p.setPen(dim)
-            p.drawText(QRectF(r.x(), r.y() + 27, r.width(), 12),
-                       Qt.AlignLeft | Qt.AlignVCenter, self._load_word(pct))
-            bar = QRectF(r.x(), r.y() + 41, r.width(), 4)
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(fg.red(), fg.green(), fg.blue(), 40))
-            p.drawRoundedRect(bar, 2, 2)
-            v = 0.0 if pct is None else max(0.0, min(100.0, pct)) / 100.0
-            p.setBrush(c)
-            p.drawRoundedRect(QRectF(bar.x(), bar.y(), max(2.0, bar.width() * v), bar.height()), 2, 2)
-            n = 8
-            sw = 5.5
-            gap = (r.width() - n * sw) / (n - 1) if n > 1 else 0
-            fill = int(round(v * n))
-            for i in range(n):
-                p.setPen(Qt.NoPen)
-                p.setBrush(c if i < fill else QColor(fg.red(), fg.green(), fg.blue(), 40))
-                p.drawRoundedRect(QRectF(r.x() + i * (sw + gap), r.y() + 48, sw, 5.5), 1.4, 1.4)
+            draw_stat_block(p, R[key], label, pct, col, fg, self.sfont, self.mfont)
 
     def _hit(self, pos):
         R = self._layout()
@@ -5586,8 +5809,8 @@ class SettingsDialog(QDialog):
             t.toggled.connect(lambda _=False: self.schedule())
         self.ed_url.editingFinished.connect(self.schedule)
         self.ed_city.editingFinished.connect(self.schedule)
-        for nt in (self.t_notch, self.t_ndock, self.t_widget, self.t_eyes, self.t_hover,
-                   self.t_fullscreen, self.t_modbar):
+        for nt in (self.t_notch, self.t_ndock, self.t_tbreplace, self.t_widget, self.t_eyes,
+                   self.t_hover, self.t_fullscreen, self.t_modbar):
             nt.toggled.connect(lambda _=False: self.schedule())
         for b in self.tab_boxes.values():
             b.toggled.connect(lambda _=False: self.schedule())
@@ -5767,6 +5990,10 @@ class SettingsDialog(QDialog):
         v.addWidget(self.card("Çentik Modu", "Ekranın üst ortasında dinamik çentik kullan.", self.t_notch))
         self.t_ndock = Toggle(c.get("notch_dock", True), self.P)
         v.addWidget(self.card("Alt Dock", "Notch modundayken ekranın altında macOS tarzı Dock göster.", self.t_ndock))
+        self.t_tbreplace = Toggle(c.get("taskbar_replace", True), self.P)
+        v.addWidget(self.card("Windows görev çubuğu yerine geç",
+                              "Windows görev çubuğunu gizler; DuckDock alt dock'u tam genişlikte "
+                              "görev çubuğu olur (uygulamalar, CPU/RAM, saat).", self.t_tbreplace))
         self.t_widget = Toggle(c.get("desktop_widget", True), self.P)
         v.addWidget(self.card("Masaüstü Widget'ı", "Saat, hava durumu, ezan vakti ve su kartı.", self.t_widget))
         self.t_eyes = Toggle(c.get("notch_eyes", True), self.P)
@@ -5776,9 +6003,9 @@ class SettingsDialog(QDialog):
                               "Kapalıysa çentik yalnızca tıklayınca açılır. Ctrl+Alt+N sabitler.",
                               self.t_hover))
         self.t_modbar = Toggle(c.get("module_bar", True), self.P)
-        v.addWidget(self.card("Modül çubuğu",
-                              "Alt dock'un üstünde saat, müzik, pil ve CPU/RAM modülleri; "
-                              "＋ düğmesi modüllerin sırasını değiştirir.",
+        v.addWidget(self.card("2. görev çubuğu (modül çubuğu)",
+                              "İsteğe bağlı: alt görev çubuğunun üstünde saat, müzik, pil ve CPU/RAM "
+                              "modülleri; ＋ düğmesi modüllerin sırasını değiştirir.",
                               self.t_modbar))
         self.ed_city = duckextra.CityCombo(c.get("prayer_city", "Istanbul"))
         v.addWidget(self.card("Şehir (Ezan Vakti ve Hava Durumu)",
@@ -6090,6 +6317,7 @@ class SettingsDialog(QDialog):
         c["sensor_url"] = self.ed_url.text().strip() or DEFAULTS["sensor_url"]
         c["ui_mode"] = "notch" if self.t_notch.isChecked() else "dock"
         c["notch_dock"] = self.t_ndock.isChecked()
+        c["taskbar_replace"] = self.t_tbreplace.isChecked()
         c["desktop_widget"] = self.t_widget.isChecked()
         c["notch_eyes"] = self.t_eyes.isChecked()
         c["notch_hover_open"] = self.t_hover.isChecked()
@@ -6143,6 +6371,10 @@ def main():
     if had_legacy and not cfg["autostart"]:
         cfg["autostart"] = True
     save_cfg(cfg)                                  # eski anahtarları diskten de temizle
+    try:
+        win_tray_set(True)                         # önceki oturumdan gizli kalmışsa geri getir
+    except Exception:
+        pass
     dock = Dock(cfg)
     if cfg.get("ui_mode", "notch") == "notch":
         dock.set_mode(True)
@@ -6246,7 +6478,9 @@ def main():
         daily.timeout.connect(lambda: cfg["update_check"] and updater.check())
         daily.start()
 
+    app.aboutToQuit.connect(dock.restore_taskbar)
     code = app.exec()
+    dock.restore_taskbar()
     dock.remove_appbar()
     lock.unlock()
     sys.exit(code)
