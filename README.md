@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Windows 10/11 için üst çentik + macOS tarzı dock.</strong><br>
-  Sürüm 1.8.0 · PySide6 · Tek geliştirici: <a href="https://github.com/msdemir79">msdemir79</a> · Depo: <a href="https://github.com/msdemir79/DuckDock">msdemir79/DuckDock</a>
+  Sürüm 1.8.1 · PySide6 · Tek geliştirici: <a href="https://github.com/msdemir79">msdemir79</a> · Depo: <a href="https://github.com/msdemir79/DuckDock">msdemir79/DuckDock</a>
 </p>
 
 DuckDock, ekranın üst ortasında duran üst çentiği macOS tarzı bir alt dock ile birleştiren PySide6 tabanlı bir Windows 10/11 uygulamasıdır. Boştayken ekranın üst ortasında yalnızca gözleri, saati ve çalan şarkının notunu gösteren kompakt bir hap olarak durur; üzerine gelince ya da tıklayınca sekmeli panele açılır. Alttaki dock'tan uygulamalarınızı başlatabilir, açık pencereleri görebilir; pencereleri genie animasyonuyla küçültüp geri yükleyebilirsiniz. Windows görev çubuğunun yerine geçen DuckDock görev çubuğu, Ana Sayfa panosu, canlı hava efektleri, ayrıntılı Sistem ekranı, 2. görev çubuğu (modül çubuğu), masaüstü widget'ı, hatırlatıcılar, `Ctrl+Shift+Space` not/pano paneli ve sekiz sayfalık tek ayar merkezi günlük kullanımı tamamlar.
@@ -142,11 +142,11 @@ Kartın gradyanı da duruma göre değişir (ör. Açık'ta parlak mavi, Fırtı
 - Görev çubuğu davranışı: simgeye tıklayınca pencereyi öne getirme veya simge durumuna küçültme
 - Pencere küçültme, geri yükleme ve kapatmada genie animasyonu; küçültmede dock ikonu zıplar (bkz. [Genie animasyonu](#genie-animasyonu))
 
-Dock'un hemen üstünde ayrıca **2. görev çubuğu (modül çubuğu)** yer alır; noktalı saat, müzik, pil ve CPU/RAM modüllerini gösterir (bkz. [2. görev çubuğu (modül çubuğu)](#2-görev-çubuğu-modül-çubuğu)).
+Dock'un hemen üstünde ayrıca **2. görev çubuğu (modül çubuğu)** yer alır; noktalı saat, müzik, pil ve CPU/RAM modüllerini gösterir. **Alt Dock kapalıyken de tek başına ekranın altında görünür**; Windows görev çubuğu görünürse onun üstüne ortalanır (bkz. [2. görev çubuğu (modül çubuğu)](#2-görev-çubuğu-modül-çubuğu)).
 
 Dock, **Karolar + medya kartı** ya da **Klasik (düz ikonlar)** görünümünde kullanılabilir. Tema otomatik (Windows açık/koyu modu), açık, koyu veya özel renk olabilir. İkon boyutu, büyütme oranı, saydamlık, köşe yuvarlaklığı ve ad etiketleri **Ayarlar > Görünüm**'den değiştirilir. Dock'a uygulama, klasör veya hazır kabuk öğeleri (Bu Bilgisayar, Denetim Masası…) eklemek için **Ayarlar > Öğeler**'i ya da sistem tepsisi menüsündeki **Uygulama ekle… / Klasör ekle…** seçeneklerini kullanabilirsiniz. Otomatik gizleme, hızlı işlemler, çalışan pencereler, çark düğmesi ve güncelleme gibi dock davranışları **Ayarlar > Dock** sayfasındadır.
 
-**Klasik dock modu:** Çentik Modu kapatıldığında DuckDock ekranın üstünde tek parça bir dock/üst bar olarak çalışır. Sistem tepsisi menüsündeki **Çentik Modu** anahtarı ya da **Ayarlar > Çentik > Çentik Modu** ile modlar arasında geçebilirsiniz. Alt dock, **Ayarlar > Çentik > Alt Dock** ile ayrıca kapatılabilir.
+**Klasik dock modu:** Çentik Modu kapatıldığında DuckDock ekranın üstünde tek parça bir dock/üst bar olarak çalışır. Sistem tepsisi menüsündeki **Çentik Modu** anahtarı ya da **Ayarlar > Çentik > Çentik Modu** ile modlar arasında geçebilirsiniz. Alt dock, **Ayarlar > Çentik > Alt Dock** ile kapatılabilir; kapatıldığında alt dock gerçekten gizlenir. **2. görev çubuğu (modül çubuğu)** açıksa Alt Dock kapalıyken de tek başına ekranın altında görünmeye devam eder.
 
 ### Görev çubuğu modu
 
@@ -156,14 +156,14 @@ Dock, **Karolar + medya kartı** ya da **Klasik (düz ikonlar)** görünümünde
 - **Sağ taraf:** CPU ve RAM blokları ile saat/tarih. Bloklarda renkli nokta, `CPU`/`RAM` etiketi, büyük yüzde değeri, durum sözcüğü (`Rahat` <35, `Orta` <65, `Meşgul` <85, `Yüksek` ≥85), ince dolgu çubuğu ve 8 küçük kare gösterge bulunur. CPU camgöbeği (`#38bdf8`), RAM mor (`#a78bfa`) renktedir; bloklar **Ayarlar > Bilgi ve Medya**'daki CPU ve RAM görünürlük anahtarlarına uyar.
 - **Windows entegrasyonu:** Windows görev çubuğu (ana ve ikincil ekranlar; `Shell_TrayWnd` / `Shell_SecondaryTrayWnd`) `ShowWindow(SW_HIDE)` ile gizlenir; `SPI_SETWORKAREA` ile birincil ekranın çalışma alanı bar yüksekliği kadar (varsayılan 60 px) kısaltılır. Böylece maksimize pencereler çubuğun altına girmez. Gizleme durumu saniyede bir tazelenir; Explorer görev çubuğunu geri açarsa yeniden gizlenir.
 - **Görünüm:** Görev çubuğu modunda büyütme animasyonu ve ad etiketleri kapalıdır; pencere tam bar yüksekliğindedir ve çubuk opaklığı en az ~%92'dir. Sabitlenmiş bir öğe yukarı sürüklenip bırakılarak kaldırılabilir.
-- **Geri getirme:** Ayar kapatıldığında, çentik/dock modu değiştiğinde veya DuckDock kapandığında Windows görev çubuğu ve çalışma alanı geri getirilir. Açılışta önceki oturumdan gizli kalmış bir görev çubuğu varsa geri gösterilir.
+- **Geri getirme:** Ayar veya Alt Dock kapatıldığında, çentik/dock modu değiştiğinde veya DuckDock kapandığında Windows görev çubuğu ve çalışma alanı geri getirilir. Açılışta önceki oturumdan gizli kalmış bir görev çubuğu varsa geri gösterilir.
 - **Gizlenemezse:** Örneğin yönetici izni yoksa Tanılama günlüğüne "Windows görev çubuğu gizlenemedi; DuckDock'u yönetici olarak çalıştırmayı deneyin." uyarısı yazılır.
 
-Bu modda alt dock'un hemen üstünde ayrıca **2. görev çubuğu (modül çubuğu)** görünür; **Ayarlar > Çentik > 2. görev çubuğu (modül çubuğu)** anahtarıyla kapatılabilir (bkz. [2. görev çubuğu (modül çubuğu)](#2-görev-çubuğu-modül-çubuğu)).
+**2. görev çubuğu (modül çubuğu)** bu modda alt dock'un hemen üstünde görünür. Alt Dock kapatıldığında görev çubuğu modu sona erer; 2. görev çubuğu açıksa **tek başına ekranın altında** (Windows görev çubuğu görünürse onun üstüne ortalanmış olarak) görünmeye devam eder. **Ayarlar > Çentik > 2. görev çubuğu (modül çubuğu)** anahtarıyla kapatılabilir (bkz. [2. görev çubuğu (modül çubuğu)](#2-görev-çubuğu-modül-çubuğu)).
 
 ### 2. görev çubuğu (modül çubuğu)
 
-Çentik modunda alt dock açıkken dock'un hemen üstünde, ekranın ortasında 620×82 px'lik yuvarlatılmış bir şerit görünür. Yalnızca çentik modunda ve **Alt Dock** açıkken gösterilir; **dock modunda** veya Alt Dock kapalıyken gizlenir. **Ayarlar > Çentik > 2. görev çubuğu (modül çubuğu)** anahtarıyla kapatılabilir.
+Ekranın ortasında 620×82 px'lik yuvarlatılmış bir şerittir. Alt dock açıkken onun hemen üstünde; **Alt Dock kapalıyken de tek başına ekranın altında** (Windows görev çubuğu görünürse onun üstüne ortalanmış olarak) görünür. Klasik **dock** modunda da görünür. **Ayarlar > Çentik > 2. görev çubuğu (modül çubuğu)** anahtarı açıkken gösterilir; kapatılınca gizlenir.
 
 Soldan sağa içerik:
 
@@ -245,7 +245,33 @@ Tüm uygulama ayarları tek yerde toplandı: **Ayarlar** penceresi. Pencereye si
 
 ## Ekran Görüntüleri
 
-Bu depoda şu anda ekran görüntüsü bulunmuyor. Arayüzü görmek için DuckDock'u çalıştırmanız yeterli; proje simgeleri `assets/` klasöründedir (`duckdock.ico`, `icon_main.png`, `icon_small.png`).
+Görüntüler DuckDock 1.8.1'den alınmıştır (koyu tema, 1280×720 sanal ekran; içerik demo verileridir). Yeniden üretmek için: `python tools/make_screenshots.py`.
+
+![DuckDock: çentik paneli, 2. görev çubuğu ve görev çubuğu modu](assets/screenshots/hero.png)
+
+### Görev çubuğu modu
+
+Windows görev çubuğunun yerine geçen tam genişlikte DuckDock görev çubuğu. Solda hızlı düğmeler ve sabitlenmiş uygulamalar; sağda CPU/RAM blokları, saat ve tarih.
+
+![Görev çubuğu modu](assets/screenshots/taskbar.png)
+
+### 2. görev çubuğu (modül çubuğu)
+
+Alt dock'un üstünde (Alt Dock kapalıyken tek başına ekranın altında) saat, mini çalar, pil halkası ve CPU/RAM modülleri. `＋` düğmesi modüllerin sırasını değiştirir.
+
+![2. görev çubuğu](assets/screenshots/modulebar.png)
+
+### Çentik sekmeleri
+
+| Ana Sayfa | Müzik |
+| --- | --- |
+| ![Ana Sayfa](assets/screenshots/home.png) | ![Müzik](assets/screenshots/music.png) |
+| **Sistem** | **Su** |
+| ![Sistem](assets/screenshots/sys.png) | ![Su](assets/screenshots/water.png) |
+| **Namaz** | **Hava** |
+| ![Namaz](assets/screenshots/prayer.png) | ![Hava](assets/screenshots/weather.png) |
+| **Raf** | **Takvim** |
+| ![Raf](assets/screenshots/shelf.png) | ![Takvim](assets/screenshots/cal.png) |
 
 ## Kısayollar
 
@@ -315,7 +341,7 @@ Ayarlar penceresinin sayfaları ve içerikleri [Tek ayar merkezi](#tek-ayar-merk
 | `ducksys.py` | Sistem bilgileri: bellek, disk, çalışma süresi, süreç sayısı ve ağ hızı (`NetMeter`, `ctypes` + `GetIfTable`). |
 | `duckfx.py` | macOS tarzı genie pencere animasyonu (`GenieGhost`). |
 | `ducklog.py` | Dönen günlük dosyası ve global hata yakalayıcılar (PySide6 bağımlılığı yok). |
-| `assets/` | Uygulama simgeleri (`duckdock.ico`, `icon_main.png`, `icon_small.png`). |
+| `assets/` | Uygulama simgeleri (`duckdock.ico`, `icon_main.png`, `icon_small.png`) ve `screenshots/` ekran görüntüleri. |
 | `DuckDock.spec`, `build.bat`, `installer.iss`, `get_version.py`, `requirements.txt` | Derleme, kurulum paketi, sürüm okuma ve bağımlılıklar. |
 
 ## Derleme

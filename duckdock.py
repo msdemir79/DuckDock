@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (QApplication, QWidget, QMenu, QFileDialog, QDialo
                                QGraphicsDropShadowEffect, QCheckBox, QSpinBox)
 
 APP = "DuckDock"
-APP_VERSION = "1.8.0"
+APP_VERSION = "1.8.1"
 LEGACY_APP = "TopDock"
 CFG_DIR = Path(os.environ.get("APPDATA", str(Path.home()))) / APP
 CFG_FILE = CFG_DIR / "settings.json"
@@ -1982,9 +1982,12 @@ class Dock(QWidget):
         self.sync_taskbar()
 
     def sync_module_bar(self):
-        """Alt dock modül şeridini göster/gizle ve konumlandır."""
+        """2. görev çubuğunu (modül şeridi) göster/gizle ve konumlandır.
+
+        Birinci bar (alt dock / görev çubuğu) kapalıyken de tek başına görünür;
+        o durumda ekranın altına, Windows görev çubuğunun üstüne ortalanır."""
         try:
-            want = bool(self.cfg.get("module_bar", True) and self.at_bottom() and self.isVisible())
+            want = bool(self.cfg.get("module_bar", True))
             if not want:
                 if self.module_bar is not None and self.module_bar.isVisible():
                     self.module_bar.hide()
@@ -1994,7 +1997,11 @@ class Dock(QWidget):
             mb = self.module_bar
             g = QApplication.primaryScreen().geometry()
             x = g.x() + (g.width() - mb.width()) // 2
-            y = self.y() + int(self.bar_top()) - mb.height() - 10
+            if self.at_bottom() and self.isVisible():
+                y = self.y() + int(self.bar_top()) - mb.height() - 10
+            else:
+                a = QApplication.primaryScreen().availableGeometry()
+                y = a.y() + a.height() - mb.height() - 10
             mb.move(x, y)
             if not mb.isVisible():
                 mb.show()
@@ -3022,6 +3029,8 @@ class Dock(QWidget):
             self.update()
         """'dock' (tam üst çubuk) ile 'notch' (ekran tepesinde kulakçık) arasında geçer."""
         cur = self.notch_on()
+        if notch and cur and not self.cfg.get("notch_dock", True):
+            self.hide()
         act = getattr(self, "_tray_notch_act", None)
         if act is not None and act.isChecked() != notch:
             act.blockSignals(True)
@@ -6004,7 +6013,8 @@ class SettingsDialog(QDialog):
                               self.t_hover))
         self.t_modbar = Toggle(c.get("module_bar", True), self.P)
         v.addWidget(self.card("2. görev çubuğu (modül çubuğu)",
-                              "İsteğe bağlı: alt görev çubuğunun üstünde saat, müzik, pil ve CPU/RAM "
+                              "İsteğe bağlı ve tek başına kullanılabilir: alt görev çubuğunun üstünde "
+                              "(Alt Dock kapalıyken ekranın altında) saat, müzik, pil ve CPU/RAM "
                               "modülleri; ＋ düğmesi modüllerin sırasını değiştirir.",
                               self.t_modbar))
         self.ed_city = duckextra.CityCombo(c.get("prayer_city", "Istanbul"))

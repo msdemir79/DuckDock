@@ -2,6 +2,15 @@
 
 DuckDock'un önemli değişiklikleri bu dosyada tutulur. Sürümler `MAJOR.MINOR.PATCH` biçimini izler; tarihler ISO 8601 (YYYY-AA-GG) düzenindedir. En yeni sürüm en üsttedir.
 
+## [1.8.1] - 2026-12-28
+
+**Bağımsız 2. görev çubuğu, Alt Dock düzeltmesi ve ekran görüntüleri**
+
+- **Bağımsız 2. görev çubuğu (modül çubuğu):** `module_bar` açıkken Alt Dock kapalı olsa da ekranın altına ortalanıp tek başına görünür (Windows görev çubuğu görünürse onun üstüne). Klasik `dock` modunda da görünür; `module_bar` kapatılınca gizlenir. `Ayarlar > Çentik` açıklaması "İsteğe bağlı ve tek başına kullanılabilir..." olarak güncellendi.
+- **Alt Dock düzeltmesi:** Alt Dock kapatıldığında alt dock artık gerçekten gizleniyor.
+- **README:** "Ekran Görüntüleri" bölümü `assets/screenshots/` görselleriyle yenilendi (hero, görev çubuğu, 2. görev çubuğu ve 8 sekme).
+- **Sürüm:** `APP_VERSION` ve `installer.iss` 1.8.1'e yükseltildi.
+
 ## [1.8.0] - 2026-12-27
 
 **DuckDock görev çubuğu: Windows görev çubuğunun yerine geçen tam genişlik bar**
